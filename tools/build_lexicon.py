@@ -105,17 +105,27 @@ def build(args):
     PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA temp_store=FILE;
     CREATE TABLE entries(word TEXT PRIMARY KEY, rank INTEGER NOT NULL, pos TEXT NOT NULL DEFAULT '', gloss TEXT NOT NULL DEFAULT '', locale TEXT NOT NULL DEFAULT '', example TEXT NOT NULL DEFAULT '', quality INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE definitions(word TEXT NOT NULL,pos TEXT NOT NULL,gloss TEXT NOT NULL,locale TEXT NOT NULL,source TEXT NOT NULL,example TEXT NOT NULL,tags TEXT NOT NULL, PRIMARY KEY(word,pos,gloss,locale,source,tags)) WITHOUT ROWID;
+    CREATE TABLE source_anomalies(locale TEXT NOT NULL,line INTEGER NOT NULL,reason TEXT NOT NULL,raw_json TEXT NOT NULL,PRIMARY KEY(locale,line));
     """)
     records=collections.Counter(); definitions=collections.Counter(); input_hash={}
+    anomalies=collections.Counter(); english_rows=collections.Counter(); source_lines=collections.Counter()
     for locale,url in [("en",EN),("ko",KO)]:
         p=cache/(locale+".jsonl.gz"); fetch(url,p)
         with p.open("rb") as f: input_hash[locale]=hashlib.file_digest(f,"sha256").hexdigest()
         with gzip.open(p,"rt",encoding="utf-8") as f:
             for i,line in enumerate(f,1):
                 row=json.loads(line)
+                source_lines[locale]+=1
                 if row.get("lang_code")!="en": continue
+                english_rows[locale]+=1
                 word=row.get("word")
-                if not isinstance(word,str) or not word.strip(): raise ValueError(f"Missing English word: {locale}:{i}")
+                if not isinstance(word,str) or not word.strip():
+                    # Preserve malformed/non-lexical English records for audit;
+                    # do not turn missing headwords into fictitious vocabulary.
+                    db.execute("INSERT INTO source_anomalies VALUES(?,?,?,?)",(locale,i,"missing_headword",line.rstrip("\n")))
+                    anomalies[locale]+=1
+                    print(f"Source anomaly: {locale}:{i}: missing headword; fields={sorted(row.keys())}; retained for audit",flush=True)
+                    continue
                 records[locale]+=1
                 pos=row.get("pos","unknown")
                 db.execute("INSERT OR IGNORE INTO entries(word,rank) VALUES(?,?)",(word,rank(word)))
@@ -132,6 +142,9 @@ def build(args):
                 if records[locale]%10000==0: db.commit()
                 if records[locale]%100000==0: print(locale,records[locale],flush=True)
         db.commit()
+        if english_rows[locale]!=records[locale]+anomalies[locale] or not records[locale]:
+            raise ValueError(f"Source accounting failed: {locale}")
+        print(f"{locale}: {source_lines[locale]} source lines, {records[locale]} English headword records, {anomalies[locale]} retained anomalies",flush=True)
         if not args.keep_cache: p.unlink()
     db.executescript("CREATE INDEX entries_rank ON entries(rank,word); CREATE INDEX entries_word_ci ON entries(word COLLATE NOCASE);")
     school=[]
@@ -165,7 +178,7 @@ def build(args):
             (out/name).write_bytes(compressed)
             parts.append(dict(name=name,bytes=len(data),compressed=len(compressed),sha256=hashlib.sha256(compressed).hexdigest()))
         else: raise ValueError("Pack exceeded maximum part count")
-    manifest=dict(tag=args.tag,words=total,learnable=learnable,senses=senses,missing_gloss=total-learnable,school_families=3000,school_cards=len(school),records=dict(records),input_sha256=input_hash,sha256=whole.hexdigest(),parts=parts,notice=NOTICE)
+    manifest=dict(tag=args.tag,words=total,learnable=learnable,senses=senses,missing_gloss=total-learnable,school_families=3000,school_cards=len(school),records=dict(records),source_lines=dict(source_lines),english_rows=dict(english_rows),source_anomalies=dict(anomalies),input_sha256=input_hash,sha256=whole.hexdigest(),parts=parts,notice=NOTICE)
     (out/"manifest.json").write_text(json.dumps(manifest,ensure_ascii=False,indent=2),encoding="utf-8")
     (out/"NOTICE.json").write_text(json.dumps(NOTICE,ensure_ascii=False,indent=2),encoding="utf-8")
     dbpath.unlink()
