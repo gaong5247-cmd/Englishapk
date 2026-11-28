@@ -5,6 +5,8 @@ use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{Manager, State};
 
+mod lexicon;
+
 type Result<T> = std::result::Result<T, String>;
 struct Db(Mutex<Connection>);
 fn err(e: impl std::fmt::Display) -> String { e.to_string() }
@@ -190,7 +192,9 @@ pub fn run(){
       let dir=app.path().app_data_dir()?;
       std::fs::create_dir_all(&dir)?;
       let c=open_db(&dir.join("study.db")).map_err(std::io::Error::other)?;
+      lexicon::init(&c).map_err(std::io::Error::other)?;
+      app.manage(lexicon::Download::default());
       app.manage(Db(Mutex::new(c)));Ok(())
-    }).invoke_handler(tauri::generate_handler![stats,lookup,next_word,grade_word,import_batch,save_mistake,mistakes,resolve_mistake,save_exam,exam_history,ai_questions])
+    }).invoke_handler(tauri::generate_handler![stats,lookup,next_word,grade_word,import_batch,save_mistake,mistakes,resolve_mistake,save_exam,exam_history,ai_questions,lexicon::vocab_stats,lexicon::vocab_next,lexicon::vocab_answer,lexicon::vocab_lookup,lexicon::vocab_definitions,lexicon::vocab_install,lexicon::vocab_download_status])
       .run(tauri::generate_context!()).expect("EnglishAPK failed");
 }

@@ -7,3 +7,7 @@ src-tauri/icons/
 *.jsonl
 *.jsonl.gz
 .env
+
+.lex-cache/
+lex-dist/
+src-tauri/data/school.json
