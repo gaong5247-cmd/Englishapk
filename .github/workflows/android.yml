@@ -118,14 +118,38 @@ jobs:
               s,n=re.subn(r'(<application\b)',r'\1 android:allowBackup="false"',s,count=1)
               if n!=1: raise RuntimeError("No application element")
           p.write_text(s)
-          if "android.permission.INTERNET" not in s:
-              import re
-              s,n=re.subn(r"(<manifest\b[^>]*>)",r'\1\n    <uses-permission android:name="android.permission.INTERNET" />',s,count=1,flags=re.S)
-              if n!=1: raise RuntimeError("No manifest element")
-              p.write_text(s)
+          import xml.etree.ElementTree as ET
+          namespace="http://schemas.android.com/apk/res/android"
+          ET.register_namespace("android",namespace)
+          ET.register_namespace("tools","http://schemas.android.com/tools")
+          tree=ET.parse(p)
+          root=tree.getroot()
+          for permission in ("android.permission.INTERNET","android.permission.ACCESS_NETWORK_STATE"):
+              matches=[node for node in root.findall("uses-permission") if node.get("{"+namespace+"}name")==permission]
+              if not matches:
+                  root.insert(0,ET.Element("uses-permission",{"{"+namespace+"}name":permission}))
+              else:
+                  for node in matches:
+                      node.attrib.pop("{"+namespace+"}maxSdkVersion",None)
+          tree.write(p,encoding="utf-8",xml_declaration=True)
+          print("Android Internet permission configured")
           PY
       - name: Build APK
         run: npm run tauri -- android build --debug --apk --target aarch64
+      - name: Verify built APK network permissions
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t apks < <(find src-tauri/gen/android/app/build/outputs/apk -name '*.apk' -type f)
+          test "${#apks[@]}" -gt 0
+          AAPT="$ANDROID_HOME/build-tools/36.0.0/aapt"
+          test -x "$AAPT"
+          for apk in "${apks[@]}"; do
+            permissions="$("$AAPT" dump permissions "$apk")"
+            printf '%s\n' "$permissions"
+            grep -Fq "android.permission.INTERNET" <<< "$permissions"
+            grep -Fq "android.permission.ACCESS_NETWORK_STATE" <<< "$permissions"
+          done
       - name: Publish APK with matching dictionary
         run: |
           mapfile -t apks < <(find src-tauri/gen/android/app/build/outputs/apk -name '*.apk' -type f)
