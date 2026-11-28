@@ -23,11 +23,33 @@ async function authPanel(token){
  const s=await invoke('chatgpt_status');if(token!==generation||!$('#chatgptPanel'))return;
  const p=activeProfile(s);
  const panel=$('#chatgptPanel');
- panel.innerHTML='<p>'+h(p?(p.email||p.name||'연결된 ChatGPT 계정'):'연결된 계정 없음')+'</p><p class="muted">'+(p?.sharing?'ChatGPT 플랜 사용 중':p?.connected?'로그인됨 · 플랜 사용 권한 필요':'계정 연결 후 지원 여부 확인')+'</p><button class="primary" id="chatgptConnect" data-oai-siwc-button>Continue with ChatGPT</button>'+(s.profiles.length?'<label>저장된 계정<select id="chatgptAccount"><option value="">새 계정 연결</option>'+s.profiles.map((x,i)=>'<option value="'+h(x.id)+'" '+(x.id===s.active?'selected':'')+'>'+h((x.email||x.name||'ChatGPT')+' · 계정 '+(i+1))+'</option>').join('')+'</select></label><div class="row"><button id="chatgptSelect">계정 전환</button><button id="chatgptSignOut" '+(!p?'disabled':'')+'>로그아웃</button></div>':'')+'<div class="row"><button id="chatgptUsage">ChatGPT 사용량 관리</button><button id="chatgptNetwork">연결 진단</button></div><p id="chatgptNetworkResult" class="muted"></p>'+(p?.sharing?'<label>모델<select id="chatgptModel"><option value="">모델 목록을 불러오세요</option></select></label><button id="chatgptLoadModels">모델 목록 새로고침</button>':'');
+ panel.innerHTML='<p>'+h(p?(p.email||p.name||'연결된 ChatGPT 계정'):'연결된 계정 없음')+'</p><p class="muted">'+(p?.sharing?'ChatGPT 플랜 사용 중':p?.connected?'로그인됨 · 플랜 사용 권한 필요':'계정 연결 후 지원 여부 확인')+'</p><button class="primary" id="chatgptConnect" data-oai-siwc-button '+(s.pending?'disabled':'')+'>Continue with ChatGPT</button>'+(s.pending?'<p class="good">브라우저 승인 완료 · 아직 계정 연결은 완료되지 않았습니다.</p><button class="primary wide" id="chatgptFinish">로그인 완료</button><button id="chatgptCancel">다시 로그인</button>':s.unfinished_registration?'<p class="muted">이전에 받은 계정 등록을 이어서 사용합니다.</p><button id="chatgptResetRegistration">다른 계정으로 새 등록</button>':'')+''+(s.profiles.length?'<label>저장된 계정<select id="chatgptAccount"><option value="">새 계정 연결</option>'+s.profiles.map((x,i)=>'<option value="'+h(x.id)+'" '+(x.id===s.active?'selected':'')+'>'+h((x.email||x.name||'ChatGPT')+' · 계정 '+(i+1))+'</option>').join('')+'</select></label><div class="row"><button id="chatgptSelect">계정 전환</button><button id="chatgptSignOut" '+(!p?'disabled':'')+'>로그아웃</button></div>':'')+'<div class="row"><button id="chatgptUsage">ChatGPT 사용량 관리</button><button id="chatgptNetwork">연결 진단</button></div><p id="chatgptNetworkResult" class="muted"></p>'+(p?.sharing?'<label>모델<select id="chatgptModel"><option value="">모델 목록을 불러오세요</option></select></label><button id="chatgptLoadModels">모델 목록 새로고침</button>':'');
+ function feedback(message){if(token===generation&&$('#feedback'))$('#feedback').textContent=message}
  bind('chatgptConnect',async b=>{
-   b.disabled=true;$('#feedback').textContent='브라우저에서 ChatGPT 로그인을 완료한 뒤 돌아오세요.';
-   try{const result=await invoke('chatgpt_sign_in',{profileId:$('#chatgptAccount')?.value||null});model='';modelAccount='';if(result.welcome)alert('ChatGPT 플랜을 사용합니다. 지원되는 요청은 계정의 사용량 또는 크레딧을 이용합니다. ChatGPT 설정에서 사용량을 관리할 수 있습니다.');if(token===generation)await authPanel(token)}
+   b.disabled=true;
+   feedback('인증 서버 연결 확인 후 브라우저에서 승인하세요.');
+   try{
+     const result=await invoke('chatgpt_sign_in',{profileId:$('#chatgptAccount')?.value||null});
+     if(token===generation){await authPanel(token);if(result.pending)feedback('브라우저 승인 완료. 로그인 완료 버튼을 누르세요.')}
+   }catch(e){if(token===generation){await authPanel(token);feedback(String(e))}}
    finally{b.disabled=false}
+ });
+ bind('chatgptFinish',async b=>{
+   b.disabled=true;
+   feedback('인증 서버 연결 및 토큰 검증 중…');
+   try{
+      const result=await invoke('chatgpt_finish_sign_in');
+      model='';modelAccount='';
+      if(result.welcome)alert('ChatGPT 플랜 사용 권한이 연결되었습니다. 사용량은 ChatGPT 설정에서 관리할 수 있습니다.');
+      if(token===generation){await authPanel(token);feedback('로그인 완료')}
+   }catch(e){
+      if(token===generation){await authPanel(token);feedback(String(e)+'\n연결 진단을 실행하거나 Wi-Fi에서 다시 시도하세요.')}
+   }finally{b.disabled=false}
+ });
+ bind('chatgptCancel',async()=>{await invoke('chatgpt_cancel_sign_in',{forgetRegistration:false});await authPanel(token);feedback('새 인증을 시작하세요. 이전 승인 코드는 폐기했습니다.')});
+ bind('chatgptResetRegistration',async()=>{
+    if(!confirm('완료되지 않은 등록을 앱에서 지우고 다른 계정으로 연결할까요?'))return;
+    await invoke('chatgpt_cancel_sign_in',{forgetRegistration:true});await authPanel(token);
  });
  bind('chatgptSelect',async()=>{const id=$('#chatgptAccount').value;if(!id)throw Error('저장된 계정을 선택하세요.');await invoke('chatgpt_select',{profileId:id});model='';modelAccount='';await authPanel(token)});
  bind('chatgptSignOut',async b=>{b.disabled=true;try{const r=await invoke('chatgpt_sign_out');model='';modelAccount='';if(!r.revocation_confirmed)alert('앱에서는 로그아웃했으나 OpenAI 서버의 연결 해제를 확인하지 못했습니다. ChatGPT 설정에서도 앱 연결을 해제하세요.');if(token===generation)await authPanel(token)}finally{b.disabled=false}});

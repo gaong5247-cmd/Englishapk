@@ -22,13 +22,26 @@ const SCOPES:&str="openid profile email offline_access resource.invoke chatgpt.t
 const DIRECT:&str="chatgpt.tokens.use.direct";
 const USAGE:&str="https://chatgpt.com/settings/usage";
 
+// The short-lived authorization code, verifier and unvalidated token response
+// live only in native memory; the frontend receives a boolean pending status.
+struct PendingSignIn {
+    client_id:String, code:Option<String>, verifier:String, redirect:String,
+    nonce:String, created:Instant, token_response:Option<Value>,
+}
+impl PendingSignIn {
+    fn expired(&self)->bool {self.created.elapsed()>=Duration::from_secs(180)}
+}
 #[derive(Default)]
-pub(crate) struct AuthLock(Mutex<()>);
+pub(crate) struct AuthLock(Mutex<()>,Mutex<Option<PendingSignIn>>);
 #[derive(Serialize,Deserialize,Default)]
 struct Registry {
     host:String,
     active:Option<String>,
     profiles:Vec<Profile>,
+    // Persist an issued registration ID before attempting token exchange.
+    // This contains no authorization code, verifier, or token.
+    #[serde(default)]
+    unfinished_registration:Option<String>,
 }
 #[derive(Serialize,Deserialize)]
 struct Profile {
@@ -79,7 +92,7 @@ fn save_store(app:&tauri::AppHandle,r:&Registry)->Result<()>{
     result
 }
 fn view(r:&Registry)->Value{
-    json!({"active":r.active,"profiles":r.profiles.iter().map(|p|json!({
+    json!({"active":r.active,"unfinished_registration":r.unfinished_registration.is_some(),"profiles":r.profiles.iter().map(|p|json!({
         "id":p.client_id,"email":p.email,"name":p.name,
         "connected":p.access_token.is_some()||p.refresh_token.is_some(),
         "sharing":p.direct()&&(p.access_token.is_some()||p.refresh_token.is_some())
@@ -112,6 +125,15 @@ fn transport_error(stage:&str,e:&reqwest::Error)->String{
         else if e.is_body()||e.is_decode(){"응답 수신 실패"}
         else{"HTTP 통신 실패"};
     format!("{stage}: {kind}{}",io_code.map(|n|format!(" (OS 오류 {n})")).unwrap_or_default())
+}
+fn public_auth_preflight(c:&Client)->Result<()>{
+    let r=c.get(DISCOVERY).timeout(Duration::from_secs(15)).send()
+        .map_err(|e|transport_error("ChatGPT 인증 서버 연결 확인",&e))?;
+    let data:Value=checked(r)?.json().map_err(|_|"OpenAI 인증 설정 응답 오류")?;
+    if data["issuer"].as_str()!=Some(ISSUER)||data["token_endpoint"].as_str()!=Some(TOKEN){
+        return Err("OpenAI 공식 인증 서버 설정이 일치하지 않습니다.".into());
+    }
+    Ok(())
 }
 fn client()->Result<Client>{
     Client::builder().use_rustls_tls().https_only(true)
@@ -173,7 +195,7 @@ fn verify_identity(client:&Client,id:&str,audience:&str,nonce:&str)->Result<Clai
     Ok(claims)
 }
 fn reply(s:&mut TcpStream,good:bool){
-    let body=if good{"Sign-in received. Return to EnglishAPK to finish."}else{"Invalid or expired sign-in request."};
+    let body=if good{"Browser approval received (not yet signed in). Return to EnglishAPK and tap Finish sign-in. / EnglishAPK 앱으로 돌아가 로그인 완료 버튼을 누르세요."}else{"Invalid or expired sign-in request."};
     let code=if good{"200 OK"}else{"400 Bad Request"};
     let _=write!(s,"HTTP/1.1 {code}\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",body.len(),body);
 }
@@ -211,7 +233,27 @@ fn callback(listener:TcpListener,state:&str,redirect:&str)->Result<(String,Optio
     }
     Err("로그인 시간이 초과되었습니다. 다시 시도하세요.".into())
 }
+fn status_view(app:&tauri::AppHandle)->Result<Value>{
+    let mut out=view(&read_store(app)?);
+    let state=app.state::<AuthLock>();
+    let pending=state.1.try_lock();
+    out["pending"]=json!(match pending {
+        Ok(mut p)=>{if p.as_ref().is_some_and(PendingSignIn::expired){*p=None;}p.is_some()},
+        Err(_)=>true,
+    });
+    Ok(out)
+}
 fn sign_in(app:&tauri::AppHandle,existing:Option<String>)->Result<Value>{
+    // This entry point is called by a visible button. Check the actual
+    // device network before launching the browser or registering again.
+    let c=client()?;
+    public_auth_preflight(&c)?;
+    let state_handle=app.state::<AuthLock>();
+    {
+        let mut pending=state_handle.1.lock().map_err(|_|"로그인 상태 오류")?;
+        if pending.as_ref().is_some_and(|p|!p.expired()){return Err("브라우저 승인까지 완료됐습니다. 로그인 완료 버튼을 누르세요.".into());}
+        *pending=None;
+    }
     let mut r=read_store(app)?;
     if r.host.is_empty(){r.host=format!("urn:uuid:{}",uuid::Uuid::new_v4());save_store(app,&r)?;}
     let old=match existing.as_deref(){
@@ -223,11 +265,11 @@ fn sign_in(app:&tauri::AppHandle,existing:Option<String>)->Result<Value>{
     let redirect=format!("http://127.0.0.1:{port}/auth/callback");
     let state=random();let nonce=random();let verifier=random();
     let challenge=URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
-    let client_id=old.map(|p|p.client_id.as_str()).unwrap_or("dynamic_agent_client");
+    let client_id=old.map(|p|p.client_id.as_str()).or(r.unfinished_registration.as_deref()).unwrap_or("dynamic_agent_client").to_owned();
     let mut url=Url::parse(AUTHORIZE).map_err(|_|"인증 URL 오류")?;
     {
         let mut pairs=url.query_pairs_mut();
-        pairs.append_pair("client_id",client_id).append_pair("ext_agent_host_id",&r.host)
+        pairs.append_pair("client_id",&client_id).append_pair("ext_agent_host_id",&r.host)
             .append_pair("response_type","code").append_pair("redirect_uri",&redirect)
             .append_pair("scope",SCOPES).append_pair("resource",RESOURCE)
             .append_pair("state",&state).append_pair("nonce",&nonce)
@@ -236,19 +278,60 @@ fn sign_in(app:&tauri::AppHandle,existing:Option<String>)->Result<Value>{
             if let Some(id)=&p.id_token{pairs.append_pair("id_token_hint",id);}
             if !p.email.is_empty(){pairs.append_pair("login_hint",&p.email);}
             if !p.direct(){pairs.append_pair("prompt","consent");}
-        }else{pairs.append_pair("agent_name_hint","EnglishAPK");}
+        }else if client_id=="dynamic_agent_client"{pairs.append_pair("agent_name_hint","EnglishAPK");}
     }
     app.opener().open_url(url.as_str(),None::<&str>).map_err(|_|"브라우저를 열 수 없습니다.")?;
     let (code,issued)=callback(listener,&state,&redirect)?;
-    let issued=match old{
-        Some(p)=>{if issued.as_ref().is_some_and(|x|x!=&p.client_id){return Err("등록된 OAuth 클라이언트 불일치".into());}p.client_id.clone()},
-        None=>issued.filter(|s|s.starts_with("oaiapp_")&&s.len()<256).ok_or("ChatGPT 클라이언트 등록이 완료되지 않았습니다.")?,
+    let issued=if client_id=="dynamic_agent_client"{
+        issued.filter(|s|s.starts_with("oaiapp_")&&s.len()<256).ok_or("ChatGPT 클라이언트 등록이 완료되지 않았습니다.")?
+    }else{
+        if issued.as_ref().is_some_and(|x|x!=&client_id){return Err("등록된 OAuth 클라이언트 불일치".into());}
+        client_id
     };
-    let c=client()?;
-    let v=post_token(&c,&[("grant_type","authorization_code"),("client_id",&issued),("code",&code),
-        ("code_verifier",&verifier),("redirect_uri",&redirect),("resource",RESOURCE)])?;
+    // Persist registration before exchanging the code, without replacing a
+    // previously verified account. No network request is made after callback.
+    if old.is_none(){
+        r.unfinished_registration=Some(issued.clone());
+        save_store(app,&r)?;
+    }
+    *state_handle.1.lock().map_err(|_|"로그인 상태 저장 오류")?=Some(PendingSignIn{
+        client_id:issued,code:Some(code),verifier,redirect,nonce,created:Instant::now(),token_response:None
+    });
+    status_view(app)
+}
+fn finish_sign_in(app:&tauri::AppHandle)->Result<Value>{
+    let state=app.state::<AuthLock>();
+    let mut slot=state.1.lock().map_err(|_|"로그인 상태 오류")?;
+    let mut pending=slot.take().ok_or("브라우저 승인을 먼저 완료하세요.")?;
+    if pending.expired(){return Err("로그인 시간이 초과되었습니다. Continue with ChatGPT를 다시 누르세요.".into());}
+    let result=(||->Result<Value>{
+        let c=client()?;
+        // User explicitly tapped Finish in the foreground. Reuse this client's
+        // verified HTTPS connection and respect the system network resolver.
+        public_auth_preflight(&c)?;
+        if pending.token_response.is_none(){
+            let code=pending.code.take().ok_or("인증 코드가 만료되었거나 사용되었습니다. 다시 로그인하세요.")?;
+            let form=[("grant_type","authorization_code"),("client_id",pending.client_id.as_str()),("code",code.as_str()),
+                ("code_verifier",pending.verifier.as_str()),("redirect_uri",pending.redirect.as_str()),("resource",RESOURCE)];
+            let response=match c.post(TOKEN).form(&form).send(){
+                Ok(r)=>r,
+                Err(e)=>{
+                    let message=transport_error("ChatGPT 인증 토큰 교환",&e);
+                    // Only a known DNS failure is safe to retry with the same
+                    // code: the destination could not have received the POST.
+                    if e.is_connect()&&message.contains("DNS 주소 조회 실패"){pending.code=Some(code);}
+                    return Err(message);
+                }
+            };
+            let v:Value=checked(response)?.json().map_err(|_|"ChatGPT 인증 응답 형식 오류")?;
+            pending.token_response=Some(v);
+        }
+        let v=pending.token_response.as_ref().ok_or("ChatGPT 인증 응답 누락")?;
+        let issued=pending.client_id.clone();
+        let nonce=&pending.nonce;
+        let mut r=read_store(app)?;
     let id=required(&v,"id_token")?;
-    let claims=verify_identity(&c,&id,&issued,&nonce)?;
+    let claims=verify_identity(&c,&id,&issued,nonce)?;
     let previous=r.profiles.iter().position(|p|p.client_id==issued);
     if previous.is_some_and(|i|r.profiles[i].subject!=claims.sub){
         return Err("로그인한 ChatGPT 계정이 저장된 계정과 다릅니다.".into());
@@ -263,9 +346,29 @@ fn sign_in(app:&tauri::AppHandle,existing:Option<String>)->Result<Value>{
         name:claims.name.unwrap_or_default(),id_token:Some(id),access_token:Some(access),
         refresh_token:refresh,scopes,expires_at:expiry(&v)?,welcomed:prior_welcome||show_welcome};
     if let Some(i)=previous{r.profiles[i]=p}else{r.profiles.push(p)}
+    if r.unfinished_registration.as_deref()==Some(issued.as_str()){r.unfinished_registration=None;}
     r.active=Some(issued);
     save_store(app,&r)?;
-    let mut out=view(&r);out["welcome"]=json!(show_welcome);Ok(out)
+    let mut out=view(&r);out["welcome"]=json!(show_welcome);out["pending"]=json!(false);Ok(out)
+    })();
+    // Preflight/DNS failures can be retried while the code is still valid.
+    // If the POST outcome is unknown or the server rejected the code, do not
+    // resend it. Retain a successfully received token response only in memory
+    // so temporary JWKS/network failures do not require a second code exchange.
+    if result.is_err()&&!pending.expired()&&(pending.code.is_some()||pending.token_response.is_some()){
+        *slot=Some(pending);
+    }
+    result
+}
+fn cancel_sign_in(app:&tauri::AppHandle,forget_registration:bool)->Result<Value>{
+    let state=app.state::<AuthLock>();
+    *state.1.lock().map_err(|_|"로그인 상태 오류")?=None;
+    if forget_registration{
+        let mut r=read_store(app)?;
+        r.unfinished_registration=None;
+        save_store(app,&r)?;
+    }
+    status_view(app)
 }
 fn active_index(r:&Registry)->Result<usize>{
     let id=r.active.as_ref().ok_or("ChatGPT 계정을 먼저 연결하세요.")?;
@@ -400,10 +503,18 @@ pub(crate) async fn chatgpt_network_check()->Result<Value>{
     tauri::async_runtime::spawn_blocking(network_probe).await.map_err(|_|"네트워크 진단 실행 실패")?
 }
 #[tauri::command]
-pub(crate) fn chatgpt_status(app:tauri::AppHandle)->Result<Value>{Ok(view(&read_store(&app)?))}
+pub(crate) fn chatgpt_status(app:tauri::AppHandle)->Result<Value>{status_view(&app)}
 #[tauri::command]
 pub(crate) async fn chatgpt_sign_in(app:tauri::AppHandle,profile_id:Option<String>)->Result<Value>{
     task(app,move|a|sign_in(a,profile_id)).await
+}
+#[tauri::command]
+pub(crate) async fn chatgpt_finish_sign_in(app:tauri::AppHandle)->Result<Value>{
+    task(app,finish_sign_in).await
+}
+#[tauri::command]
+pub(crate) async fn chatgpt_cancel_sign_in(app:tauri::AppHandle,forget_registration:bool)->Result<Value>{
+    task(app,move|a|cancel_sign_in(a,forget_registration)).await
 }
 #[tauri::command]
 pub(crate) async fn chatgpt_select(app:tauri::AppHandle,profile_id:String)->Result<Value>{
@@ -434,8 +545,15 @@ mod tests{
         assert!(!p.direct());
     }
     #[test] fn random_pkce(){let a=random();assert_eq!(a.len(),43);assert_ne!(a,random());}
+    #[test] fn pending_secrets_not_serialized(){
+        let p=PendingSignIn{client_id:"test".into(),code:Some("authorization-secret".into()),verifier:"verifier-secret".into(),redirect:"http://127.0.0.1:1/auth/callback".into(),nonce:"nonce-secret".into(),created:Instant::now(),token_response:None};
+        assert!(!p.expired());
+        let public=view(&Registry{unfinished_registration:Some(p.client_id.clone()),..Registry::default()});
+        assert_eq!(public["unfinished_registration"],true);
+        assert!(!public.to_string().contains("secret"));
+    }
     #[test] fn tokens_not_in_view(){
-        let r=Registry{host:"host".into(),active:Some("test".into()),profiles:vec![Profile{client_id:"test".into(),subject:"sub".into(),email:"a@example.com".into(),name:"A".into(),id_token:Some("id-secret".into()),access_token:Some("access-secret".into()),refresh_token:Some("refresh-secret".into()),scopes:vec![DIRECT.into()],expires_at:0,welcomed:false}]};
+        let r=Registry{host:"host".into(),active:Some("test".into()),unfinished_registration:None,profiles:vec![Profile{client_id:"test".into(),subject:"sub".into(),email:"a@example.com".into(),name:"A".into(),id_token:Some("id-secret".into()),access_token:Some("access-secret".into()),refresh_token:Some("refresh-secret".into()),scopes:vec![DIRECT.into()],expires_at:0,welcomed:false}]};
         assert!(!view(&r).to_string().contains("secret"));
     }
 }
