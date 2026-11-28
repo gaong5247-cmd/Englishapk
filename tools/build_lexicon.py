@@ -5,6 +5,7 @@ No sample fallback, no arbitrary vocabulary limit. Fail closed on source errors.
 import argparse, collections, gzip, hashlib, json, pathlib, re, shutil, sqlite3, unicodedata, urllib.request
 import fitz
 from wordfreq import top_n_list
+from deduplicate_lexicon import deduplicate
 PDF = "https://www.goe.go.kr/resource/old/BBSMSTR_000000030136/BBS_202307111028067791.pdf"
 EN = "https://kaikki.org/dictionary/raw-wiktextract-data.jsonl.gz"
 KO = "https://kaikki.org/kowiktionary/raw-wiktextract-data.jsonl.gz"
@@ -147,6 +148,7 @@ def build(args):
         print(f"{locale}: {source_lines[locale]} source lines, {records[locale]} English headword records, {anomalies[locale]} retained anomalies",flush=True)
         if not args.keep_cache: p.unlink()
     db.executescript("CREATE INDEX entries_rank ON entries(rank,word); CREATE INDEX entries_word_ci ON entries(word COLLATE NOCASE);")
+    dedup_stats=deduplicate(db)
     school=[]
     missing=[]
     for w,(level,family) in sorted(grade.items(),key=lambda x:(x[1][0],rank(x[0]),x[0])):
@@ -178,7 +180,7 @@ def build(args):
             (out/name).write_bytes(compressed)
             parts.append(dict(name=name,bytes=len(data),compressed=len(compressed),sha256=hashlib.sha256(compressed).hexdigest()))
         else: raise ValueError("Pack exceeded maximum part count")
-    manifest=dict(tag=args.tag,words=total,learnable=learnable,senses=senses,missing_gloss=total-learnable,school_families=3000,school_cards=len(school),records=dict(records),source_lines=dict(source_lines),english_rows=dict(english_rows),source_anomalies=dict(anomalies),input_sha256=input_hash,sha256=whole.hexdigest(),parts=parts,notice=NOTICE)
+    manifest=dict(tag=args.tag,words=total,learnable=learnable,senses=senses,missing_gloss=total-learnable,school_families=3000,school_cards=len(school),deduplication=dedup_stats,records=dict(records),source_lines=dict(source_lines),english_rows=dict(english_rows),source_anomalies=dict(anomalies),input_sha256=input_hash,sha256=whole.hexdigest(),parts=parts,notice=NOTICE)
     (out/"manifest.json").write_text(json.dumps(manifest,ensure_ascii=False,indent=2),encoding="utf-8")
     (out/"NOTICE.json").write_text(json.dumps(NOTICE,ensure_ascii=False,indent=2),encoding="utf-8")
     dbpath.unlink()

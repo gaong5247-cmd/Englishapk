@@ -16,3 +16,6 @@ School cards are bundled in the APK; the matching complete SQLite dictionary is 
 - wordfreq 3.1.1: https://github.com/rspeer/wordfreq (see upstream attribution and CC BY-SA 4.0 data license).
 
 The generated dataset is distributed under the applicable upstream CC BY-SA / GFDL terms; source links and a manifest are provided. The original texts, not a proprietary commercial dictionary, are used. Dataset snapshots are identified by source hashes.
+
+## Duplicate removal
+Each exact headword appears once in the dictionary, and school cards have unique headwords across grades. School vocabulary is not introduced again in the extended study queue. Identical definitions (same headword, part of speech, gloss, and language) are collapsed into one definition; distinct meanings, spelling variants, case-sensitive headwords, and different languages remain. Merged source, example, and usage-tag details are retained in `definition_variants`. The original verified release remains available. The new manifest records the exact number of removed duplicates and verifies that no distinct headword or meaning was lost.
