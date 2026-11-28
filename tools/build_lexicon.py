@@ -71,6 +71,10 @@ def curriculum(path):
         result.append((head,category,aliases))
     counts=collections.Counter(c for _,c,_ in result)
     if counts != {1:800,2:1200,0:1000} or len({h for h,_,_ in result}) != 3000:
+        print("DUPLICATE HEADS", [x for x,n in collections.Counter(h for h,_,_ in result).items() if n>1],flush=True)
+        for i, (h,c,a) in enumerate(result):
+            if c==0 and (len(h)<=2 or (i>0 and h.casefold()<result[i-1][0].casefold())):
+                print("CHECK",i,result[max(0,i-2):i+3],flush=True)
         raise ValueError("Official curriculum extraction failed: "+str(counts)+"; inspect PDF before publishing")
     return result
 
