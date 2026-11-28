@@ -6,6 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{Manager, State};
 
 mod lexicon;
+mod chatgpt;
 
 type Result<T> = std::result::Result<T, String>;
 struct Db(Mutex<Connection>);
@@ -163,17 +164,14 @@ fn exam_history(db:State<'_,Db>)->Result<Vec<Value>>{
     rows.collect::<rusqlite::Result<Vec<_>>>().map_err(err)
 }
 #[tauri::command]
-async fn ai_questions(api_key:String,model:String,grade:String,category:String,count:u8)->Result<Value>{
-    if api_key.trim().is_empty()||model.trim().is_empty() {return Err("AI API 키와 모델을 입력하세요.".into());}
+async fn ai_questions(app:tauri::AppHandle,model:String,grade:String,category:String,count:u8)->Result<Value>{
+    if !["중1","중2","중3","고1","고2","고3","수능"].contains(&grade.as_str())||!["문법","독해","혼합"].contains(&category.as_str())||model.trim().is_empty() {return Err("학년, 유형, ChatGPT 모델을 확인하세요.".into());}
     if count==0||count>15{return Err("한 번에 1~15문제씩 생성합니다.".into());}
     let prompt=format!("한국 영어교육용 {} 수준 {} 문제 {}개를 독창적으로 만들어라. 지문과 영어 문장은 자연스럽고 사실 오류 없이 작성하며, 문제와 해설은 한국어로 작성한다. 각 문제에는 정확히 하나의 정답이 있어야 한다. JSON 객체의 questions 배열만 반환. 각 요소는 category, passage, prompt, options(문자열 4~5개), correct(0부터 시작하는 정답 인덱스), explanation(정답 근거 및 오답 이유) 필드를 가진다. 독해 유형은 목적, 제목, 요지, 빈칸 추론, 순서, 삽입, 내용 일치 등을 섞는다. 문법은 어법, 영작, 시제, 관계사 등 수준에 맞게 섞는다.",grade,category,count);
-    let response=reqwest::Client::new().post("https://api.openai.com/v1/chat/completions").bearer_auth(api_key.trim())
-      .timeout(std::time::Duration::from_secs(120)).json(&json!({"model":model,"messages":[{"role":"system","content":"You are an English language assessment writer. Return valid JSON only."},{"role":"user","content":prompt}],"response_format":{"type":"json_object"}})).send().await.map_err(err)?;
-    let status=response.status();
-    if !status.is_success(){return Err(format!("AI API 오류: HTTP {status}"));}
-    let data:Value=response.json().await.map_err(err)?;
-    let content=data["choices"][0]["message"]["content"].as_str().ok_or("AI 응답 없음")?;
-    let result:Value=serde_json::from_str(content).map_err(err)?;
+    let content=chatgpt::generate(app,model,prompt).await?;
+    let text=content.trim();
+    let text=text.strip_prefix("```json").or_else(||text.strip_prefix("```")).and_then(|s|s.strip_suffix("```")).unwrap_or(text).trim();
+    let result:Value=serde_json::from_str(text).map_err(|_|"ChatGPT 문제 JSON 형식 오류")?;
     let qs=result["questions"].as_array().ok_or("문제 배열 누락")?;
     if qs.len()!=count as usize || qs.iter().any(|q|{
       let opts=q["options"].as_array();
@@ -188,13 +186,13 @@ async fn ai_questions(api_key:String,model:String,grade:String,category:String,c
 }
 #[cfg_attr(mobile,tauri::mobile_entry_point)]
 pub fn run(){
-    tauri::Builder::default().setup(|app|{
+    tauri::Builder::default().plugin(tauri_plugin_opener::init()).manage(chatgpt::AuthLock::default()).setup(|app|{
       let dir=app.path().app_data_dir()?;
       std::fs::create_dir_all(&dir)?;
       let c=open_db(&dir.join("study.db")).map_err(std::io::Error::other)?;
       lexicon::init(&c).map_err(std::io::Error::other)?;
       app.manage(lexicon::Download::default());
       app.manage(Db(Mutex::new(c)));Ok(())
-    }).invoke_handler(tauri::generate_handler![stats,lookup,next_word,grade_word,import_batch,save_mistake,mistakes,resolve_mistake,save_exam,exam_history,ai_questions,lexicon::vocab_stats,lexicon::vocab_next,lexicon::vocab_answer,lexicon::vocab_lookup,lexicon::vocab_definitions,lexicon::vocab_install,lexicon::vocab_download_status])
+    }).invoke_handler(tauri::generate_handler![stats,lookup,next_word,grade_word,import_batch,save_mistake,mistakes,resolve_mistake,save_exam,exam_history,ai_questions,chatgpt::chatgpt_status,chatgpt::chatgpt_sign_in,chatgpt::chatgpt_select,chatgpt::chatgpt_sign_out,chatgpt::chatgpt_usage,chatgpt::chatgpt_models,lexicon::vocab_stats,lexicon::vocab_next,lexicon::vocab_answer,lexicon::vocab_lookup,lexicon::vocab_definitions,lexicon::vocab_install,lexicon::vocab_download_status])
       .run(tauri::generate_context!()).expect("EnglishAPK failed");
 }

@@ -112,6 +112,12 @@ jobs:
           from pathlib import Path
           p=Path("src-tauri/gen/android/app/src/main/AndroidManifest.xml")
           s=p.read_text()
+          import re
+          s,n=re.subn(r'(<application\b[^>]*?)\s+android:allowBackup="[^"]*"',r'\1 android:allowBackup="false"',s,count=1,flags=re.S)
+          if n==0:
+              s,n=re.subn(r'(<application\b)',r'\1 android:allowBackup="false"',s,count=1)
+              if n!=1: raise RuntimeError("No application element")
+          p.write_text(s)
           if "android.permission.INTERNET" not in s:
               import re
               s,n=re.subn(r"(<manifest\b[^>]*>)",r'\1\n    <uses-permission android:name="android.permission.INTERNET" />',s,count=1,flags=re.S)

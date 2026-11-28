@@ -10,7 +10,7 @@ Rust + Tauri 2 + SQLite Android study app for Korean learners.
 - [Dictionary methodology and licensing](docs/DICTIONARY.md).
 
 ## Other learning modules
-The existing grammar, reading, exam and optional AI modules remain; built-in exam/question banks are still small examples, not full official exam sets. AI requires a separately configured key/model. The full vocabulary data and APK are generated in Actions; the source repository does not contain the multi-GB raw dataset. Full Korean gloss coverage is not guaranteed.
+The existing grammar, reading, exam and optional AI modules remain; built-in exam/question banks are still small examples, not full official exam sets. AI uses official Sign in with ChatGPT and account-authorized plan usage; no API key is requested. The full vocabulary data and APK are generated in Actions; the source repository does not contain the multi-GB raw dataset. Full Korean gloss coverage is not guaranteed.
 
 ## Build
 Use [Actions](https://github.com/gaong5247-cmd/Englishapk/actions) and [Releases](https://github.com/gaong5247-cmd/Englishapk/releases).
@@ -26,3 +26,6 @@ For a local build, the real school data must be generated first (there is no sam
     npm run tauri -- android build --debug --apk --target aarch64
 
 A local build needs its matching dictionary release assets published for the automatic download to work. Android SDK/NDK and JDK 17 required.
+
+## ChatGPT account connection
+Use Home → Continue with ChatGPT. The native app opens the system browser for OAuth approval and retrieves the available model catalog. Inference uses the official Responses API with ChatGPT plan consent, `store:false`, and `stream:true`. No ChatGPT cookies, session extraction, API keys, or existing conversation access. Access depends on account eligibility and OpenAI limits. The app stores OAuth credentials in app-private native storage, never frontend localStorage, and uses the same registered account to renew access. Sign-out attempts server revocation and clears local tokens. Android auto-backup is disabled by the build workflow. See https://developers.openai.com/siwc/token-sharing-open-source and https://chatgpt.com/settings/usage. End-to-end Android login requires testing with an eligible user account; the app is not an official OpenAI product.
