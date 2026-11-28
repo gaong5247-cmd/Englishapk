@@ -44,7 +44,7 @@ def curriculum(path):
                     if text: rows.append((line["bbox"][1],text))
             pending=""
             for _,line in sorted(rows):
-                if re.fullmatch(r"[A-Z]",line) or not re.search(r"[a-z]",line):
+                if re.fullmatch(r"[A-Z]",line) or not re.search(r"[A-Za-z]",line):
                     continue
                 # Parenthetical derivatives or slash variants may wrap on next line.
                 if line.startswith(("(","/")) or pending.count("(")>pending.count(")") or pending.endswith(("/",",")):
@@ -54,7 +54,7 @@ def curriculum(path):
                 pending=line
             if pending: groups.append(pending)
     result=[]
-    pattern=r"([a-z][a-z' -]*?)(\*{0,2})"
+    pattern=r"([A-Za-z][A-Za-z' -]*?)(\*{0,2})"
     for raw in groups:
         raw=re.sub(r"\s+"," ",raw).strip()
         variants=re.findall(r"\(([^()]*)\)",raw)
