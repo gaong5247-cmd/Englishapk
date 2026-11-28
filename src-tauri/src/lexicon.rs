@@ -62,7 +62,7 @@ pub(crate) fn vocab_stats(app:tauri::AppHandle,db:State<'_,Db>)->Result<Value>{
         let learnable=c.query_row("SELECT COUNT(*) FROM lex.entries WHERE gloss<>''",[],|r|r.get::<_,i64>(0)).map_err(err)?;
         let remaining=c.query_row("SELECT COUNT(*) FROM lex.entries e WHERE NOT EXISTS(SELECT 1 FROM school_words s WHERE s.word=e.word)",[],|r|r.get::<_,i64>(0)).map_err(err)?;
         let mastered=c.query_row("SELECT COUNT(*) FROM vocab_progress p JOIN lex.entries e ON e.word=p.word WHERE scope=2 AND streak>=4 AND NOT EXISTS(SELECT 1 FROM school_words s WHERE s.word=e.word)",[],|r|r.get::<_,i64>(0)).map_err(err)?;
-        let senses=c.query_row("SELECT COUNT(*) FROM lex.definitions",[],|r|r.get::<_,i64>(0)).map_err(err)?;
+        let senses=c.query_row("SELECT (SELECT COUNT(*) FROM lex.definitions)-(SELECT COUNT(*) FROM lex.excluded_learning_definitions)",[],|r|r.get::<_,i64>(0)).map_err(err)?;
         (words,learnable,remaining,mastered,senses)
     }else{(0,0,0,0,0)};
     Ok(json!({"grades":rows,"unlocked":gate(&c)?,"installed":installed,"words":words,"learnable":learnable,"remaining":remaining,"mastered":mastered,"senses":senses,"tag":pack()?.tag}))
@@ -174,7 +174,7 @@ pub(crate) fn vocab_answer(app:tauri::AppHandle,db:State<'_,Db>,scope:i64,word:S
         let has_lex:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_database_list WHERE name='lex')",[],|r|r.get(0)).map_err(err)?;
         if has_lex{
             let locale:String=tx.query_row(&format!("SELECT locale FROM {t} WHERE word=?"),params![word],|r|r.get(0)).map_err(err)?;
-            let mut st=tx.prepare("SELECT gloss FROM lex.definitions WHERE word=? AND locale=?").map_err(err)?;
+            let mut st=tx.prepare("SELECT d.gloss FROM lex.definitions d WHERE d.word=? AND d.locale=? AND NOT EXISTS(SELECT 1 FROM lex.excluded_learning_definitions x WHERE x.word=d.word AND x.pos=d.pos AND x.gloss=d.gloss AND x.locale=d.locale)").map_err(err)?;
             let rows=st.query_map(params![word,locale],|r|r.get::<_,String>(0)).map_err(err)?;
             for row in rows {if meaning_matches(&row.map_err(err)?,&answer){correct=true;break}}
         }
@@ -208,7 +208,7 @@ pub(crate) fn vocab_lookup(app:tauri::AppHandle,db:State<'_,Db>,query:String,off
 pub(crate) fn vocab_definitions(app:tauri::AppHandle,db:State<'_,Db>,word:String,offset:i64)->Result<Vec<Value>>{
     let c=db.0.lock().map_err(err)?;
     if !attach(&c,&app)?{return Ok(vec![])}
-    let mut st=c.prepare("SELECT pos,gloss,locale,source,example,tags FROM lex.definitions WHERE word=? ORDER BY locale DESC,pos,gloss LIMIT 100 OFFSET ?").map_err(err)?;
+    let mut st=c.prepare("SELECT d.pos,d.gloss,d.locale,d.source,d.example,d.tags FROM lex.definitions d WHERE d.word=? AND NOT EXISTS(SELECT 1 FROM lex.excluded_learning_definitions x WHERE x.word=d.word AND x.pos=d.pos AND x.gloss=d.gloss AND x.locale=d.locale) ORDER BY d.locale DESC,d.pos,d.gloss LIMIT 100 OFFSET ?").map_err(err)?;
     let rows=st.query_map(params![word,offset.max(0)],|r|Ok(json!({"pos":r.get::<_,String>(0)?,"gloss":r.get::<_,String>(1)?,"locale":r.get::<_,String>(2)?,"source":r.get::<_,String>(3)?,"example":r.get::<_,String>(4)?,"tags":r.get::<_,String>(5)?}))).map_err(err)?;
     rows.collect::<rusqlite::Result<Vec<_>>>().map_err(err)
 }

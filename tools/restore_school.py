@@ -4,6 +4,7 @@ This never substitutes a sample or modifies the released dictionary snapshot.
 """
 import argparse, collections, gzip, hashlib, json, pathlib, sqlite3, tempfile
 from build_lexicon import fetch, curriculum, PDF, NOTICE, top_n_list
+from clean_study_lexicon import short_example, validate_school
 
 def restore(args):
     folder=pathlib.Path(args.parts)
@@ -56,8 +57,9 @@ def restore(args):
                 row=db.execute("SELECT word,pos,gloss,locale,example FROM entries WHERE word=? COLLATE NOCASE AND gloss<>'' ORDER BY quality DESC LIMIT 1",(w,)).fetchone()
             if row is None: missing.append(w); continue
             _,pos,gloss,locale,example=row
-            school.append(dict(word=w,grade=level,family=family,pos=pos,gloss=gloss,locale=locale,example=example,rank=rank(w)))
+            school.append(dict(word=w,grade=level,family=family,pos=pos,gloss=gloss,locale=locale,example=short_example(example,level),rank=rank(w)))
         if missing: raise ValueError("No sourced definition for curriculum words: "+repr(missing))
+        validate_school({'cards':school})
         school_path=pathlib.Path(args.school); school_path.parent.mkdir(parents=True,exist_ok=True)
         school_path.write_text(json.dumps(dict(tag=args.tag,families=3000,cards=school,notice=NOTICE),ensure_ascii=False,separators=(",",":")),encoding="utf-8")
         if len(school)!=m["school_cards"]: raise ValueError("School card count differs from published snapshot")
