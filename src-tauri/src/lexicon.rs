@@ -18,7 +18,8 @@ pub(crate) fn init(c:&Connection)->Result<()>{
     CREATE INDEX IF NOT EXISTS school_rank ON school_words(grade,rank,word);
     CREATE TABLE IF NOT EXISTS vocab_progress(scope INTEGER NOT NULL,word TEXT NOT NULL,streak INTEGER NOT NULL,due INTEGER NOT NULL,errors INTEGER NOT NULL,PRIMARY KEY(scope,word));
     CREATE INDEX IF NOT EXISTS vocab_due ON vocab_progress(scope,due,streak);
-    CREATE TABLE IF NOT EXISTS vocab_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);").map_err(err)?;
+    CREATE TABLE IF NOT EXISTS vocab_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS vocab_direction(scope INTEGER NOT NULL,word TEXT NOT NULL,direction TEXT NOT NULL,PRIMARY KEY(scope,word));").map_err(err)?;
     let p=pack()?;
     if p.families!=3000||p.cards.len()<3000||p.cards.iter().any(|x| !(1..=6).contains(&x.grade)||x.gloss.trim().is_empty()) {return Err("Invalid school dictionary pack".into());}
     let previous:Option<String>=c.query_row("SELECT value FROM vocab_meta WHERE key='school_tag'",[],|r|r.get(0)).optional().map_err(err)?;
@@ -67,9 +68,9 @@ pub(crate) fn vocab_stats(app:tauri::AppHandle,db:State<'_,Db>)->Result<Value>{
     Ok(json!({"grades":rows,"unlocked":gate(&c)?,"installed":installed,"words":words,"learnable":learnable,"remaining":remaining,"mastered":mastered,"senses":senses,"tag":pack()?.tag}))
 }
 #[derive(Serialize)]
-pub(crate) struct Card {word:String,pos:String,gloss:String,locale:String,example:String,streak:i64,mode:String,options:Vec<String>}
-type Raw=(String,String,String,String,String,i64);
-fn raw(r:&rusqlite::Row<'_>)->rusqlite::Result<Raw>{Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))}
+pub(crate) struct Card {word:String,pos:String,gloss:String,locale:String,example:String,streak:i64,mode:String,options:Vec<String>,spelling_options:Vec<String>}
+type Raw=(String,String,String,String,String,i64,Option<String>);
+fn raw(r:&rusqlite::Row<'_>)->rusqlite::Result<Raw>{Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?))}
 fn table(scope:i64)->Result<&'static str>{match scope{1=>Ok("school_words"),2=>Ok("lex.entries"),_=>Err("Invalid vocabulary scope".into())}}
 fn scope_check(c:&Connection,app:&tauri::AppHandle,scope:i64)->Result<()>{
     table(scope)?;
@@ -79,56 +80,119 @@ fn scope_check(c:&Connection,app:&tauri::AppHandle,scope:i64)->Result<()>{
     }
     Ok(())
 }
+fn next_direction(streak:i64,last:Option<&str>,index:usize)->&'static str {
+    if streak==0 {if index%2==0 {"meaning"}else{"spelling"}}
+    else if let Some(mode)=last {if mode=="meaning"{"spelling"}else{"meaning"}}
+    else if streak%2==0 {"spelling"}else{"meaning"}
+}
+fn norm_answer(s:&str)->String {
+    s.trim().trim_end_matches(['.','!','?']).split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+fn meaning_matches(expected:&str,answer:&str)->bool{
+    let a=norm_answer(answer);
+    if a.is_empty(){return false}
+    norm_answer(expected)==a || expected.split(" / ").any(|v|norm_answer(v)==a)
+}
+fn add_candidate(options:&mut Vec<String>,value:&str){
+    let key=norm_answer(value);
+    if !key.is_empty()&&options.len()<4&&!options.iter().any(|x|norm_answer(x)==key){options.push(value.to_owned())}
+}
+fn make_cards(c:&Connection,scope:i64,grade:i64,limit:i64)->Result<Vec<Card>>{
+    let t=table(scope)?;
+    let g=grade.clamp(1,6);
+    let filter=if scope==1 {"e.grade=?3"}else{"?3>=0 AND NOT EXISTS(SELECT 1 FROM school_words s WHERE s.word=e.word)"};
+    let fields="e.word,e.pos,e.gloss,e.locale,e.example,COALESCE(p.streak,0),d.direction";
+    let join="LEFT JOIN vocab_direction d ON d.scope=?1 AND d.word=e.word";
+    let due=format!("SELECT {fields} FROM vocab_progress p JOIN {t} e ON e.word=p.word {join} WHERE p.scope=?1 AND p.due<=?2 AND e.gloss<>'' AND {filter} ORDER BY p.due,e.rank,e.word LIMIT ?4");
+    let mut rows={
+        let mut st=c.prepare(&due).map_err(err)?;
+        let data=st.query_map(params![scope,now(),g,limit],raw).map_err(err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
+        data
+    };
+    let left=limit-rows.len() as i64;
+    if left>0{
+        let unseen=format!("SELECT {fields} FROM {t} e LEFT JOIN vocab_progress p ON p.scope=?1 AND p.word=e.word {join} WHERE p.word IS NULL AND ?2>=0 AND e.gloss<>'' AND {filter} ORDER BY e.rank,e.word LIMIT ?4");
+        let mut st=c.prepare(&unseen).map_err(err)?;
+        let data=st.query_map(params![scope,now(),g,left],raw).map_err(err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
+        rows.extend(data);
+    }
+    let mut cards=Vec::with_capacity(rows.len());
+    for (i,(word,pos,gloss,locale,example,streak,last)) in rows.iter().enumerate(){
+        let mut meanings=vec![gloss.clone()];
+        let mut spellings=vec![word.clone()];
+        for (other,_,definition,lang,_,_,_) in &rows{
+            if other==word||lang!=locale{continue}
+            add_candidate(&mut meanings,definition);
+            if !meaning_matches(gloss,definition)&&!meaning_matches(definition,gloss){add_candidate(&mut spellings,other);}
+        }
+        if meanings.len()<4||spellings.len()<4{
+            let grade_filter=if scope==1{"AND grade=?3"}else{"AND ?3>=0"};
+            let sql=format!("SELECT word,gloss FROM {t} WHERE rank >= (SELECT rank FROM {t} WHERE word=?1) AND locale=?2 AND gloss<>'' {grade_filter} ORDER BY rank,word LIMIT 80");
+            let mut st=c.prepare(&sql).map_err(err)?;
+            let choices=st.query_map(params![word,locale,g],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).map_err(err)?;
+            for row in choices{let(other,definition)=row.map_err(err)?;if other==*word{continue}
+                add_candidate(&mut meanings,&definition);
+                if !meaning_matches(gloss,&definition)&&!meaning_matches(&definition,gloss){add_candidate(&mut spellings,&other)}
+                if meanings.len()==4&&spellings.len()==4{break}
+            }
+        }
+        cards.push(Card{word:word.clone(),pos:pos.clone(),gloss:gloss.clone(),locale:locale.clone(),example:example.clone(),streak:*streak,
+            mode:next_direction(*streak,last.as_deref(),i).into(),options:meanings,spelling_options:spellings});
+    }
+    Ok(cards)
+}
+#[tauri::command]
+pub(crate) fn vocab_batch(app:tauri::AppHandle,db:State<'_,Db>,scope:i64,grade:i64,count:i64)->Result<Vec<Card>>{
+    if ![5,10,20].contains(&count){return Err("학습 단어 수는 5개, 10개, 20개 중 선택하세요.".into())}
+    let c=db.0.lock().map_err(err)?;
+    scope_check(&c,&app,scope)?;
+    make_cards(&c,scope,grade,count)
+}
 #[tauri::command]
 pub(crate) fn vocab_next(app:tauri::AppHandle,db:State<'_,Db>,scope:i64,grade:i64)->Result<Option<Card>>{
     let c=db.0.lock().map_err(err)?;
     scope_check(&c,&app,scope)?;
-    let t=table(scope)?;
-    let filter=if scope==1 {"e.grade=?3"}else{"?3>=0 AND NOT EXISTS(SELECT 1 FROM school_words s WHERE s.word=e.word)"};
-    let base=format!("SELECT e.word,e.pos,e.gloss,e.locale,e.example,COALESCE(p.streak,0) FROM {t} e LEFT JOIN vocab_progress p ON p.scope=?1 AND p.word=e.word WHERE e.gloss<>'' AND {filter}");
-    let g=grade.clamp(1,6);
-    let due=format!("{base} AND p.due<=?2 ORDER BY p.due,e.rank,e.word LIMIT 1");
-    let unseen=format!("{base} AND p.word IS NULL AND ?2>=0 ORDER BY e.rank,e.word LIMIT 1");
-    let found=c.query_row(&due,params![scope,now(),g],raw).optional().map_err(err)?;
-    let found=match found {Some(x)=>Some(x),None=>c.query_row(&unseen,params![scope,now(),g],raw).optional().map_err(err)?};
-    let Some((word,pos,gloss,locale,example,streak))=found else{return Ok(None)};
-    let mode=if streak%2==0 {"spelling"}else{"meaning"}.to_string();
-    let mut options=vec![gloss.clone()];
-    if mode=="meaning"{
-        // Narrow indexed range instead of randomly sorting a million entries.
-        let sql=format!("SELECT DISTINCT gloss FROM {t} WHERE rank >= (SELECT rank FROM {t} WHERE word=?1) AND locale=?2 AND gloss<>?3 AND gloss<>'' LIMIT 24");
-        let mut st=c.prepare(&sql).map_err(err)?;
-        let rows=st.query_map(params![word,locale,gloss],|r|r.get::<_,String>(0)).map_err(err)?;
-        for x in rows {let x=x.map_err(err)?;if !options.contains(&x){options.push(x)}if options.len()==4{break}}
-        if options.len()<2 {
-            let mut st=c.prepare("SELECT DISTINCT gloss FROM school_words WHERE locale=? AND gloss<>? LIMIT 8").map_err(err)?;
-            for x in st.query_map(params![locale,gloss],|r|r.get::<_,String>(0)).map_err(err)? {let x=x.map_err(err)?;if !options.contains(&x){options.push(x)}if options.len()==4{break}}
-        }
-        // If no valid distractor exists, use a spelling recall instead.
-    }
-    let mode=if mode=="meaning"&&options.len()<2 {"spelling".to_string()}else{mode};
-    Ok(Some(Card{word,pos,gloss,locale,example,streak,mode,options}))
+    Ok(make_cards(&c,scope,grade,1)?.into_iter().next())
 }
 #[tauri::command]
 pub(crate) fn vocab_answer(app:tauri::AppHandle,db:State<'_,Db>,scope:i64,word:String,mode:String,answer:String)->Result<Value>{
     let mut c=db.0.lock().map_err(err)?;
     scope_check(&c,&app,scope)?;
     let t=table(scope)?;
+    if scope==1&&mode=="meaning_typed"{let _=attach(&c,&app)?;}
     let tx=c.transaction().map_err(err)?;
     if scope==2&&tx.query_row("SELECT EXISTS(SELECT 1 FROM school_words WHERE word=?)",params![word],|r|r.get::<_,bool>(0)).map_err(err)? {return Err("School word".into());}
     let (gloss,streak,due,errors):(String,i64,i64,i64)=tx.query_row(&format!("SELECT e.gloss,COALESCE(p.streak,0),COALESCE(p.due,0),COALESCE(p.errors,0) FROM {t} e LEFT JOIN vocab_progress p ON p.scope=?1 AND p.word=e.word WHERE e.word=?2 AND e.gloss<>''"),params![scope,word],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(err)?;
     if due>now(){return Err("복습 시간이 아직 지나지 않았습니다.".into());}
-    let expected=match mode.as_str(){"spelling"=>word.clone(),"meaning" if streak%2==1=>gloss.clone(),_=>return Err("Invalid answer mode".into())};
-    let correct=if mode=="spelling"{answer.trim().eq_ignore_ascii_case(&expected)}else{answer.trim()==expected};
+    let direction=match mode.as_str(){"spelling"=>"spelling","meaning"|"meaning_typed"=>"meaning",_=>return Err("Invalid answer mode".into())};
+    if answer.trim().is_empty()||answer.len()>16000{return Err("답안을 입력하세요.".into());}
+    let last:Option<String>=tx.query_row("SELECT direction FROM vocab_direction WHERE scope=? AND word=?",params![scope,word],|r|r.get(0)).optional().map_err(err)?;
+    if streak>0&&direction!=next_direction(streak,last.as_deref(),0){return Err("예정된 복습 유형과 다릅니다.".into());}
+    let expected=if direction=="spelling"{word.clone()}else{gloss.clone()};
+    let mut correct=if direction=="spelling"{answer.trim().eq_ignore_ascii_case(&expected)}else if mode=="meaning_typed"{meaning_matches(&expected,&answer)}else{answer.trim()==expected};
+    if mode=="meaning_typed"&&!correct{
+        let has_lex:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_database_list WHERE name='lex')",[],|r|r.get(0)).map_err(err)?;
+        if has_lex{
+            let locale:String=tx.query_row(&format!("SELECT locale FROM {t} WHERE word=?"),params![word],|r|r.get(0)).map_err(err)?;
+            let mut st=tx.prepare("SELECT gloss FROM lex.definitions WHERE word=? AND locale=?").map_err(err)?;
+            let rows=st.query_map(params![word,locale],|r|r.get::<_,String>(0)).map_err(err)?;
+            for row in rows {if meaning_matches(&row.map_err(err)?,&answer){correct=true;break}}
+        }
+    }
+    let uncertain=mode=="meaning_typed"&&!correct;
     let next=if correct{(streak+1).min(4)}else{0};
     let delay=if !correct{300}else{[0,600,86400,259200,604800][next as usize]};
     tx.execute("INSERT INTO vocab_progress VALUES(?,?,?,?,?) ON CONFLICT(scope,word) DO UPDATE SET streak=excluded.streak,due=excluded.due,errors=excluded.errors",params![scope,word,next,now()+delay,errors+if correct{0}else{1}]).map_err(err)?;
-    if !correct{
-        let question=if mode=="spelling"{gloss}else{word.clone()};
-        tx.execute("INSERT INTO mistakes(category,question,answer,expected,explanation,created) VALUES('단어',?,?,?,?,?)",params![question,answer,expected,"뜻과 철자를 다시 확인하세요.",now()]).map_err(err)?;
+    if correct{
+        tx.execute("INSERT INTO vocab_direction VALUES(?,?,?) ON CONFLICT(scope,word) DO UPDATE SET direction=excluded.direction",params![scope,word,direction]).map_err(err)?;
+    }else{
+        tx.execute("DELETE FROM vocab_direction WHERE scope=? AND word=?",params![scope,word]).map_err(err)?;
+        let question=if direction=="spelling"{gloss}else{word.clone()};
+        let explanation=if uncertain{"등록된 뜻과 일치하지 않습니다. 유사 번역일 수 있으므로 사전 뜻을 확인하세요."}else{"뜻과 철자를 다시 확인하세요."};
+        tx.execute("INSERT INTO mistakes(category,question,answer,expected,explanation,created) VALUES('단어',?,?,?,?,?)",params![question,answer,expected,explanation,now()]).map_err(err)?;
     }
     tx.commit().map_err(err)?;
-    Ok(json!({"correct":correct,"expected":expected,"streak":next}))
+    Ok(json!({"correct":correct,"expected":expected,"streak":next,"uncertain":uncertain}))
 }
 #[tauri::command]
 pub(crate) fn vocab_lookup(app:tauri::AppHandle,db:State<'_,Db>,query:String,offset:i64)->Result<Vec<Value>>{
@@ -213,4 +277,36 @@ pub(crate) async fn vocab_install(app:tauri::AppHandle)->Result<()>{
     status(&app,match &result{Ok(_)=>"설치 완료".into(),Err(e)=>format!("설치 오류: {e}")});
     state.busy.store(false,Ordering::SeqCst);
     result
+}
+
+#[cfg(test)]
+mod vocabulary_tests{
+    use super::*;
+    #[test]fn direction_alternates(){
+        assert_eq!(next_direction(0,None,0),"meaning");
+        assert_eq!(next_direction(0,None,1),"spelling");
+        assert_eq!(next_direction(1,Some("meaning"),0),"spelling");
+        assert_eq!(next_direction(2,Some("spelling"),0),"meaning");
+        assert_eq!(next_direction(1,None,0),"meaning");
+    }
+    #[test]fn normalized_meaning(){
+        assert!(meaning_matches("향상시키다 / 개선하다","개선하다."));
+        assert!(!meaning_matches("향상시키다","향상"));
+        assert!(!meaning_matches("향상시키다",""));
+    }
+    #[test]fn batch_unique_and_due(){
+        let c=Connection::open_in_memory().unwrap();
+        c.execute_batch("CREATE TABLE school_words(word TEXT PRIMARY KEY,grade INTEGER,rank INTEGER,pos TEXT,gloss TEXT,locale TEXT,example TEXT);CREATE TABLE vocab_progress(scope INTEGER,word TEXT,streak INTEGER,due INTEGER,PRIMARY KEY(scope,word));CREATE TABLE vocab_direction(scope INTEGER,word TEXT,direction TEXT,PRIMARY KEY(scope,word));").unwrap();
+        for i in 0..8{
+            c.execute("INSERT INTO school_words VALUES(?,1,?,'noun',?,'ko','')",params![format!("word{i}"),i,format!("뜻{i}")]).unwrap();
+        }
+        c.execute("INSERT INTO vocab_progress VALUES(1,'word7',1,0)",[]).unwrap();
+        c.execute("INSERT INTO vocab_progress VALUES(1,'word0',1,?)",params![now()+3600]).unwrap();
+        let cards=make_cards(&c,1,1,5).unwrap();
+        assert_eq!(cards.len(),5);
+        assert_eq!(cards[0].word,"word7");
+        assert!(cards.iter().all(|x|x.word!="word0"));
+        assert_eq!(cards.iter().map(|x|&x.word).collect::<std::collections::HashSet<_>>().len(),5);
+        assert!(cards.iter().all(|x|x.options.len()==4&&x.spelling_options.len()==4));
+    }
 }

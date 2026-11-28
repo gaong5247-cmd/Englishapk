@@ -11,9 +11,9 @@ const fmt=n=>Number(n).toLocaleString('ko-KR');
 function bind(id,fn){const el=document.getElementById(id);if(el)el.onclick=async()=>{try{await fn(el)}catch(e){const f=$('#feedback');if(f)f.textContent=String(e);else alert(String(e));}}}
 function error(e){app.innerHTML='<section><h2>오류</h2><p>'+h(e)+'</p></section>'}
 function stopTimer(){clearInterval(timer);timer=null;}
-async function go(p){if(importing){alert('사전 가져오기를 먼저 완료하세요.');return}if(session&&session.mode==='exam'&&!confirm('진행 중인 시험을 종료할까요?'))return;session=null;stopTimer();page=p;const token=++generation;document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b.dataset.page===p));try{await ({home,words,study,exam,review}[p])(token)}catch(e){if(token===generation)error(e)}}
+async function go(p){if(lexSession?.busy&&lexSession.phase==='test')return;if(lexSession&&['study','test'].includes(lexSession.phase)&&!confirm('진행 중인 단어 학습을 종료할까요?'))return;if(importing){alert('사전 가져오기를 먼저 완료하세요.');return}if(session&&session.mode==='exam'&&!confirm('진행 중인 시험을 종료할까요?'))return;session=null;stopTimer();resetLexSession();page=p;const token=++generation;document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b.dataset.page===p));try{await ({home,words,study,exam,review}[p])(token)}catch(e){if(token===generation)error(e)}}
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>go(b.dataset.page));
-grade.onchange=()=>{localStorage.setItem('grade',grade.value);if(!session&&!importing)go(page)};
+grade.onchange=()=>{if(lexSession&&['study','test'].includes(lexSession.phase)){grade.value=localStorage.getItem('grade')||'1';alert('현재 단어 세트를 종료한 뒤 학년을 변경하세요.');return}localStorage.setItem('grade',grade.value);if(!session&&!importing)go(page)};
 async function home(token){const s=await invoke('stats');const v=await invoke('vocab_stats');if(token!==generation)return;app.innerHTML='<section class="hero"><span>학교 필수 어휘</span><div class="number">'+fmt(v.grades.reduce((n,x)=>n+x.mastered,0))+' / '+fmt(v.grades.reduce((n,x)=>n+x.total,0))+'</div><p>'+ (v.unlocked?'전체 영어사전 학습이 열렸어요.':'중1~고3 어휘를 모두 숙달하세요.')+'</p><button id="start">단어 학습 계속하기</button></section><section><h2>'+grades[+grade.value]+' 학습</h2><p>문법 · 독해 · 시험 · 오답을 한곳에서</p><div class="row"><button id="g">문법·독해</button><button id="e">시험</button></div></section><section><h3>복습 대기</h3><div class="number">'+fmt(s.mistakes)+'</div><button id="r">오답 노트 열기</button></section><section><h3>ChatGPT 연결</h3><p class="muted">계정으로 로그인하고 허용된 ChatGPT 플랜 사용량을 이용합니다. API 키는 필요하지 않습니다. 학년·유형 및 문제 요청이 OpenAI에 전송됩니다.</p><div id="chatgptPanel"></div><p id="feedback"></p></section>';bind('start',()=>go('words'));bind('g',()=>go('study'));bind('e',()=>go('exam'));bind('r',()=>go('review'));await authPanel(token)}
 
 
@@ -50,16 +50,17 @@ async function authPanel(token){
  bind('chatgptLoadModels',load);
  if(p?.sharing){try{await load()}catch(e){if(token===generation&&$('#feedback'))$('#feedback').textContent=String(e)}}
 }
-let lexScope=1, lexCurrent=null, lexOffset=0, lexQuery='', lexPoll=null;
+let lexScope=1, lexOffset=0, lexQuery='', lexPoll=null, lexSession=null, lexStudyTimer=null;
 function mixed(a){const arr=[...a];for(let i=arr.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[arr[i],arr[j]]=[arr[j],arr[i]]}return arr}
 async function words(token){
  const s=await invoke('vocab_stats');if(token!==generation)return;
+ resetLexSession();
  if(!s.unlocked)lexScope=1;
  clearInterval(lexPoll);
- app.innerHTML='<section class="hero"><span>학년별 필수 어휘</span><h2>'+h(grades[Math.min(+grade.value,6)])+'</h2><p>교육과정 3,000 단어군 + 명시된 활용·파생·대체 형태</p><p class="muted">학년 배정은 교육과정의 3개 구분과 영어 사용 빈도에 기반한 앱 자체 분류입니다.</p>'+s.grades.map(x=>'<div class="row"><span>'+grades[x.grade]+'</span><strong>'+fmt(x.mastered)+' / '+fmt(x.total)+'</strong></div><progress max="'+x.total+'" value="'+x.mastered+'"></progress>').join('')+'</section><section><div class="row"><button id="schoolMode" '+(lexScope===1?'class="selected"':'')+'>학년별 단어</button><button id="fullMode" '+(lexScope===2?'class="selected"':'')+' '+(!s.unlocked?'disabled':'')+'>전체 사전 '+(!s.unlocked?'🔒':'')+'</button></div><p>'+ (s.unlocked?'전체 사전 학습이 해제되었습니다.':'모든 학년의 필수 단어를 4회 간격 복습하여 숙달하면 열립니다.')+'</p><button class="primary" id="lexNext">학습 시작</button><div id="lexCard"></div><p id="feedback"></p></section><section><h3>전체 영어사전 데이터팩</h3><p>'+ (s.installed?fmt(s.words)+'개 단어 형태 · '+fmt(s.senses)+'개 뜻<br>학교 외 학습 '+fmt(s.mastered)+' / '+fmt(s.remaining)+'<br>뜻이 없는 원본 항목 '+fmt(s.words-s.learnable):'설치하면 모든 원본 영어 표제어와 의미를 검색할 수 있습니다. Wi-Fi 및 충분한 저장 공간을 권장합니다.')+'</p><p class="muted">영어판·한국어판 Wiktionary / Kaikki · 사용 빈도 wordfreq · CC BY-SA / GFDL. 한국어 뜻이 없는 경우 영어 정의를 제공하며 뜻이 없는 표제어는 숙달로 처리하지 않습니다.</p><button id="lexInstall" '+(s.installed?'disabled':'')+'>'+(s.installed?'전체 사전 설치됨':'전체 사전 자동 설치')+'</button><p id="installStatus"></p></section><section><h3>사전 검색</h3><div class="row"><input id="lexSearchInput" placeholder="영어 단어"><button id="lexSearch">검색</button></div><div id="lexResults"></div><button id="lexMore" hidden>다음 결과</button></section>';
- bind('schoolMode',()=>{lexScope=1;return words(generation)});
- bind('fullMode',()=>{if(s.unlocked){lexScope=2;return words(generation)}});
- bind('lexNext',()=>{if(lexScope===2&&!s.installed)throw Error('전체 사전 데이터팩을 설치하세요.');return lexNext()});
+ app.innerHTML='<section class="hero"><span>학년별 필수 어휘</span><h2>'+h(grades[Math.min(+grade.value,6)])+'</h2><p>교육과정 3,000 단어군 + 명시된 활용·파생·대체 형태</p><p class="muted">학년 배정은 교육과정의 3개 구분과 영어 사용 빈도에 기반한 앱 자체 분류입니다.</p>'+s.grades.map(x=>'<div class="row"><span>'+grades[x.grade]+'</span><strong>'+fmt(x.mastered)+' / '+fmt(x.total)+'</strong></div><progress max="'+x.total+'" value="'+x.mastered+'"></progress>').join('')+'</section><section><div class="row"><button id="schoolMode" '+(lexScope===1?'class="selected"':'')+'>학년별 단어</button><button id="fullMode" '+(lexScope===2?'class="selected"':'')+' '+(!s.unlocked?'disabled':'')+'>전체 사전 '+(!s.unlocked?'🔒':'')+'</button></div><p>'+ (s.unlocked?'전체 사전 학습이 해제되었습니다.':'모든 학년의 필수 단어를 4회 간격 복습하여 숙달하면 열립니다.')+'</p><div id="lexSettings"><div class="row"><label>단어 수<select id="lexCount"><option value="5">5개</option><option value="10" selected>10개</option><option value="20">20개</option></select></label><label>암기 시간<select id="lexTime"><option value="1">1분</option><option value="2" selected>2분</option><option value="3">3분</option><option value="5">5분</option></select></label></div><label>시험 방식<select id="lexFormat"><option value="mixed">객관식 + 직접 입력</option><option value="choice">객관식 (4지선다)</option><option value="typed">직접 입력</option></select></label><button class="primary wide" id="lexNext">암기 세트 시작</button></div><div id="lexCard"></div><p id="feedback"></p></section><section><h3>전체 영어사전 데이터팩</h3><p>'+ (s.installed?fmt(s.words)+'개 단어 형태 · '+fmt(s.senses)+'개 뜻<br>학교 외 학습 '+fmt(s.mastered)+' / '+fmt(s.remaining)+'<br>뜻이 없는 원본 항목 '+fmt(s.words-s.learnable):'설치하면 모든 원본 영어 표제어와 의미를 검색할 수 있습니다. Wi-Fi 및 충분한 저장 공간을 권장합니다.')+'</p><p class="muted">영어판·한국어판 Wiktionary / Kaikki · 사용 빈도 wordfreq · CC BY-SA / GFDL. 한국어 뜻이 없는 경우 영어 정의를 제공하며 뜻이 없는 표제어는 숙달로 처리하지 않습니다.</p><button id="lexInstall" '+(s.installed?'disabled':'')+'>'+(s.installed?'전체 사전 설치됨':'전체 사전 자동 설치')+'</button><p id="installStatus"></p></section><section><h3>사전 검색</h3><div class="row"><input id="lexSearchInput" placeholder="영어 단어"><button id="lexSearch">검색</button></div><div id="lexResults"></div><button id="lexMore" hidden>다음 결과</button></section>';
+ bind('schoolMode',()=>{if(lexSession&&['study','test'].includes(lexSession.phase)&&!confirm('진행 중인 단어 학습을 종료할까요?'))return;lexScope=1;return words(generation)});
+ bind('fullMode',()=>{if(s.unlocked){if(lexSession&&['study','test'].includes(lexSession.phase)&&!confirm('진행 중인 단어 학습을 종료할까요?'))return;lexScope=2;return words(generation)}});
+ bind('lexNext',async b=>{if(lexScope===2&&!s.installed)throw Error('전체 사전 데이터팩을 설치하세요.');b.disabled=true;try{await lexStart()}finally{b.disabled=false}});
  bind('lexSearch',()=>{lexOffset=0;lexQuery=$('#lexSearchInput').value;return lexLookup(false)});
  bind('lexMore',()=>lexLookup(true));
  bind('lexInstall',async b=>{
@@ -72,34 +73,101 @@ async function words(token){
  const status=await invoke('vocab_download_status');
  if(status.busy&&token===generation){$('#lexInstall').disabled=true;$('#installStatus').textContent=status.message;lexPoll=setInterval(async()=>{try{if(page!=='words'){clearInterval(lexPoll);return}const x=await invoke('vocab_download_status');if($('#installStatus'))$('#installStatus').textContent=x.message;if(!x.busy){clearInterval(lexPoll);await words(generation)}}catch(e){clearInterval(lexPoll)}},900)}
 }
-async function lexNext(){
- const card=await invoke('vocab_next',{scope:lexScope,grade:Math.min(+grade.value,6)});
- lexCurrent=card;$('#feedback').textContent='';
- if(!card){$('#lexCard').innerHTML='<p>현재 풀 수 있는 항목이 없습니다. 다른 학년을 학습하거나 예약 복습 시간이 지나면 다시 시도하세요.</p>';return}
- const spelling=card.mode==='spelling',scope=lexScope;
- function test(){
- $('#lexCard').innerHTML='<article><p class="muted">'+h(card.pos)+' · '+(card.locale==='ko'?'한국어 뜻':'영어 뜻')+' · 숙달 '+card.streak+'/4</p><h3>'+h(spelling?card.gloss:card.word)+'</h3>'+(spelling?'<input id="lexAnswer" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="영어 철자 입력"><button id="lexSubmit" class="primary">채점</button>':mixed(card.options).map((o,i)=>'<button class="choice lex-option" data-index="'+i+'">'+h(o)+'</button>').join(''))+'</article>';
- let busy=false;
- const submit=async answer=>{
-  if(busy||!answer.trim())return;busy=true;
-  $('#lexCard').querySelectorAll('button').forEach(x=>x.disabled=true);
-  try{
-   const r=await invoke('vocab_answer',{scope,word:card.word,mode:card.mode,answer});
-   if(lexCurrent!==card||!$('#lexCard'))return;
-   $('#feedback').textContent=(r.correct?'정답 · ':'오답 · 정답: ')+r.expected+' · 숙달 '+r.streak+'/4';
-   $('#feedback').className=r.correct?'good':'bad';
-   $('#lexCard').insertAdjacentHTML('beforeend','<p>'+h(card.word)+' — '+h(card.gloss)+'</p><p class="muted">'+h(card.example)+'</p><button id="lexContinue" class="primary">다음 단어</button>');
-   bind('lexContinue',lexNext);
-  }catch(e){busy=false;$('#lexCard')?.querySelectorAll('button').forEach(x=>x.disabled=false);if($('#feedback'))$('#feedback').textContent=String(e)}
- };
- if(spelling){bind('lexSubmit',()=>submit($('#lexAnswer').value));$('#lexAnswer').onkeydown=e=>{if(e.key==='Enter')$('#lexSubmit').click()};$('#lexAnswer').focus()}
- else $('#lexCard').querySelectorAll('.lex-option').forEach(b=>b.onclick=()=>submit(b.textContent))
- }
- if(card.streak===0){
-  $('#lexCard').innerHTML='<article><p class="muted">먼저 익히기 · '+h(card.pos)+'</p><h2>'+h(card.word)+'</h2><p>'+h(card.gloss)+'</p><p class="muted">'+h(card.example)+'</p><button id="lexRecall" class="primary">뜻과 철자를 익혔어요 · 시험 시작</button></article>';
-  bind('lexRecall',test);
- }else test();
-
+function stopLexTimer(){clearInterval(lexStudyTimer);lexStudyTimer=null;}
+function resetLexSession(){stopLexTimer();lexSession=null;}
+function lexPanel(){return $('#lexCard')}
+function lexFeedback(message=''){const f=$('#feedback');if(f){f.textContent=message;f.className='muted'}}
+function showLexPanel(){const panel=lexPanel();if(panel)panel.scrollIntoView({behavior:'smooth',block:'start'})}
+async function lexStart(){
+ const token=generation,scope=lexScope,level=Math.min(+grade.value,6);
+ const count=+$('#lexCount').value,minutes=+$('#lexTime').value,format=$('#lexFormat').value;
+ const cards=await invoke('vocab_batch',{scope,grade:level,count});
+ if(token!==generation||scope!==lexScope||!lexPanel())return;
+ lexFeedback();
+ if(!cards.length){lexPanel().innerHTML='<p>현재 학습할 단어가 없습니다. 예약 복습 시간이 지나면 다시 시도하거나 다른 학년을 선택하세요.</p>';return}
+ lexSession={scope,level,cards,format,minutes,index:0,flipped:false,known:new Set(),deadline:Date.now()+minutes*60000,duration:minutes*60000,phase:'study',results:[],practice:false};
+ $('#lexSettings').hidden=true;
+ renderLexStudy();
+ showLexPanel();
+}
+function renderLexStudy(){
+ const s=lexSession,card=s.cards[s.index],panel=lexPanel();if(!panel)return;
+ panel.innerHTML='<div class="lex-stage"><div class="row lex-top"><span class="pill">암기 시간</span><strong id="lexClock" class="lex-clock"></strong></div><progress id="lexTimeBar" max="100" value="100" aria-label="남은 암기 시간"></progress><div class="row lex-top"><span class="muted">카드 '+(s.index+1)+' / '+s.cards.length+'</span><strong class="good">익힘 '+s.known.size+' / '+s.cards.length+'</strong></div><div class="lex-dots">'+s.cards.map((w,i)=>'<button class="lex-dot '+(s.known.has(w.word)?'known ':'')+(i===s.index?'current':'')+'" data-card="'+i+'" aria-label="'+(i+1)+'번 카드">'+(i+1)+'</button>').join('')+'</div><button id="lexFlip" class="lex-flash" aria-label="카드 뒤집기"><span class="muted">'+h(card.pos)+' · '+(card.locale==='ko'?'한국어 뜻':'영어 정의')+'</span><strong class="lex-word">'+h(card.word)+'</strong>'+(s.flipped?'<span class="lex-gloss">'+h(card.gloss)+'</span><span class="lex-example">'+h(card.example)+'</span>':'<span class="lex-gloss muted">탭해서 뜻 확인</span>')+'<span class="muted">'+(s.flipped?'탭해서 뜻 가리기':'카드를 뒤집어 뜻 확인')+'</span></button><div class="row"><button id="lexPrev" '+(s.index===0?'disabled':'')+'>이전</button><button id="lexKnown" class="primary">'+(s.known.has(card.word)?'익힘 취소':'외웠어요 ✓')+'</button><button id="lexForward" '+(s.index===s.cards.length-1?'disabled':'')+'>다음</button></div><p id="lexStudyMessage" class="muted"></p><button class="primary wide" id="lexBeginTest" hidden>단어 시험 보기</button><button id="lexMoreTime" class="wide" hidden>30초 더 암기하기</button><button id="lexCancel" class="wide subtle">학습 설정으로 돌아가기</button></div>';
+ function jump(i){s.index=i;s.flipped=false;renderLexStudy()}
+ panel.querySelectorAll('[data-card]').forEach(b=>b.onclick=()=>jump(+b.dataset.card));
+ bind('lexFlip',()=>{s.flipped=!s.flipped;renderLexStudy()});
+ bind('lexPrev',()=>jump(s.index-1));
+ bind('lexForward',()=>jump(s.index+1));
+ bind('lexKnown',()=>{if(s.known.has(card.word)){s.known.delete(card.word);renderLexStudy()}else{s.known.add(card.word);if(s.index+1<s.cards.length)jump(s.index+1);else renderLexStudy()}});
+ bind('lexBeginTest',()=>{if(Date.now()>=s.deadline)beginLexTest()});
+ bind('lexMoreTime',()=>{s.duration=30000;s.deadline=Date.now()+30000;renderLexStudy()});
+ bind('lexCancel',()=>{if(confirm('이번 암기 세트를 종료할까요?'))words(generation)});
+ stopLexTimer();updateLexClock();if(Date.now()<s.deadline)lexStudyTimer=setInterval(updateLexClock,200);
+}
+function updateLexClock(){
+ const s=lexSession;if(!s||s.phase!=='study'||!$('#lexClock')){stopLexTimer();return}
+ const ms=Math.max(0,s.deadline-Date.now()),seconds=Math.ceil(ms/1000),ready=ms===0;
+ $('#lexClock').textContent=ready?'시간 완료':Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');
+ $('#lexTimeBar').value=Math.max(0,Math.min(100,ms/s.duration*100));
+ $('#lexBeginTest').hidden=!ready;$('#lexMoreTime').hidden=!ready;
+ $('#lexStudyMessage').textContent=ready?'준비됐으면 시험을 시작하세요. 더 외워도 괜찮아요.':'카드를 뒤집고, 뜻을 가린 상태로 떠올려 보세요.';
+ if(ready)stopLexTimer();
+}
+function beginLexTest(){
+ const s=lexSession;stopLexTimer();
+ s.phase='test';s.index=0;s.results=[];s.selected=null;s.busy=false;
+ // Keep the backend-assigned meaning/spelling direction, mix the response style.
+ s.questions=mixed(s.cards).map((card,i)=>{
+   const options=card.mode==='spelling'?card.spelling_options:card.options;
+   const choice=s.format==='choice'||(s.format==='mixed'&&i%2===0);
+   return {card,choice:choice&&options.length===4,options:mixed(options)};
+ });
+ renderLexQuestion();showLexPanel();
+}
+function renderLexQuestion(){
+ const s=lexSession,q=s.questions[s.index],card=q.card,spelling=card.mode==='spelling';
+ s.selected=null;s.busy=false;
+ lexPanel().innerHTML='<div class="lex-stage"><div class="row lex-top"><span class="pill">'+(s.practice?'오답 재시험':'단어 시험')+'</span><strong>'+(s.index+1)+' / '+s.questions.length+'</strong></div><progress max="'+s.questions.length+'" value="'+s.index+'" aria-label="시험 진행률"></progress><p class="muted">'+(spelling?'뜻을 보고 영어 단어를 '+(q.choice?'선택하세요.':'쓰세요.'):'영어 단어를 보고 뜻을 '+(q.choice?'선택하세요.':'쓰세요.'))+'</p><div class="lex-prompt"><span class="muted">'+h(card.pos)+'</span><strong>'+h(spelling?card.gloss:card.word)+'</strong></div>'+(q.choice?q.options.map((o,i)=>'<button class="choice lex-choice" data-answer="'+i+'"><span class="lex-choice-num">'+(i+1)+'</span><span>'+h(o)+'</span></button>').join(''):'<input id="lexTyped" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="'+(spelling?'영어 철자 입력':card.locale==='ko'?'한국어 뜻 입력':'영어 뜻 입력')+'" aria-label="답안">')+'<p id="lexTestMessage" class="muted"></p><button id="lexSubmit" class="primary wide" disabled>'+(s.index+1===s.questions.length?'시험 제출':'다음 문제')+'</button><button id="lexExit" class="wide subtle">시험 종료</button></div>';
+ lexPanel().querySelectorAll('[data-answer]').forEach(b=>b.onclick=()=>{
+   if(s.busy)return;s.selected=q.options[+b.dataset.answer];
+   lexPanel().querySelectorAll('[data-answer]').forEach(x=>x.classList.toggle('selected',x===b));$('#lexSubmit').disabled=false;
+ });
+ const input=$('#lexTyped');
+ if(input){input.oninput=()=>{$('#lexSubmit').disabled=!input.value.trim()||s.busy};input.onkeydown=e=>{if(e.key==='Enter'&&!$('#lexSubmit').disabled)$('#lexSubmit').click()}}
+ bind('lexExit',()=>{if(!s.busy&&confirm('시험을 종료할까요? 제출한 답안의 학습 기록은 유지됩니다.'))words(generation)});
+ bind('lexSubmit',async b=>{
+   const answer=q.choice?s.selected:input.value.trim();
+   if(s.busy||!answer)return;
+   s.busy=true;b.disabled=true;lexPanel().querySelectorAll('[data-answer],input').forEach(x=>x.disabled=true);
+   try{
+     const mode=spelling?'spelling':q.choice?'meaning':'meaning_typed';
+     let r;
+     if(s.practice){
+       const expected=spelling?card.word:card.gloss;
+       const norm=x=>String(x).trim().replace(/[.!?]+$/,'').replace(/\s+/g,' ').toLowerCase();
+       const correct=spelling?norm(answer)===norm(expected):q.choice?answer===expected:[expected,...expected.split(' / ')].some(x=>norm(x)===norm(answer));
+       r={correct,expected,uncertain:!spelling&&!q.choice&&!correct,streak:card.streak};
+     }else{
+       r=await invoke('vocab_answer',{scope:s.scope,word:card.word,mode,answer});
+     }
+     if(lexSession!==s||!lexPanel())return;
+     s.results.push({card,answer,...r});
+     s.index++;
+     if(s.index>=s.questions.length)renderLexResult();else renderLexQuestion();
+   }catch(e){if(lexSession===s){$('#lexTestMessage').textContent=String(e);s.busy=false;b.disabled=false;lexPanel().querySelectorAll('[data-answer],input').forEach(x=>x.disabled=false)}}
+ });
+}
+function renderLexResult(){
+ const s=lexSession;s.phase='result';
+ const score=s.results.filter(x=>x.correct).length,wrong=s.results.filter(x=>!x.correct);
+ const uncertain=wrong.filter(x=>x.uncertain).length;
+ lexPanel().innerHTML='<div class="lex-stage"><div class="lex-result"><span class="pill">시험 완료</span><strong class="lex-score">'+Math.round(score/s.results.length*100)+'점</strong><p>'+score+' / '+s.results.length+'개 정답</p><p>'+(wrong.length===0?'모든 단어를 맞혔어요!':'틀린 단어 '+wrong.length+'개를 다시 확인하세요.')+'</p></div>'+(s.practice?'<p class="muted">즉시 재시험은 연습용이며 간격 복습 숙달 횟수에는 추가되지 않습니다.</p>':'<p class="muted">정답과 오답은 자동 저장되며, 예약된 간격 복습을 완료하면 숙달로 인정됩니다.</p>')+(uncertain?'<p class="muted">직접 입력한 뜻 '+uncertain+'개는 등록된 사전 뜻과 일치하지 않았습니다. 다른 올바른 번역일 수 있으므로 확인하세요.</p>':'')+'<h3>답안 확인</h3>'+s.results.map(x=>'<article><strong class="'+(x.correct?'good':'bad')+'">'+(x.correct?'정답':x.uncertain?'뜻 확인 필요':'오답')+' · '+h(x.card.word)+'</strong><p>'+h(x.card.gloss)+'</p><p class="muted">내 답: '+h(x.answer)+'</p>'+(x.correct?'':'<p>정답: '+h(x.expected)+'</p>')+'</article>').join('')+(wrong.length?'<button id="lexRetry" class="primary wide">오답만 다시 암기</button>':'')+'<button id="lexNewSet" class="primary wide">새 단어 세트</button><button id="lexReview" class="wide">오답 노트</button></div>';
+ bind('lexRetry',()=>{
+   lexSession={scope:s.scope,level:s.level,cards:wrong.map(x=>x.card),format:s.format,minutes:1,index:0,flipped:false,known:new Set(),deadline:Date.now()+60000,duration:60000,phase:'study',results:[],practice:true};
+   renderLexStudy();showLexPanel();
+ });
+ bind('lexNewSet',()=>words(generation));bind('lexReview',()=>go('review'));
+ showLexPanel();
 }
 async function lexLookup(append){
  const rows=await invoke('vocab_lookup',{query:lexQuery,offset:lexOffset});

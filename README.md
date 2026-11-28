@@ -32,3 +32,6 @@ Use Home → Continue with ChatGPT. The native app opens the system browser for 
 
 ### 0.1.1 network recovery
 ChatGPT connection diagnostics probe the public OpenID discovery and models endpoints using the same Rust HTTPS stack without sending credentials. The app distinguishes DNS, TLS, permission, timeout, connection and HTTP errors. HTTP/2 support is enabled; TLS certificate checks remain mandatory. CI verifies INTERNET and ACCESS_NETWORK_STATE in the final Android APK. An HTTP 401 on the anonymous models probe is expected and is not a successful account login. If the phone still fails, report only the displayed diagnostic (never share OAuth codes or tokens).
+
+## 0.1.2 vocabulary sessions
+Choose 5, 10 or 20 cards and 1, 2, 3 or 5 minutes of study. Flip cards, mark familiar words, then begin the test when time expires (or add 30 seconds). Mix or select four-choice/typed answers; the direction alternates across scheduled successful reviews. A choice falls back to typing if four distinct options cannot be assembled. Exact sourced typed meanings are graded locally; unmatched paraphrases are flagged for review. Submitted answers persist; results reveal answers at the end. Immediate wrong-answer retests are practice-only and do not inflate scheduled mastery. Full dictionary and school gate are unchanged.

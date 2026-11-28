@@ -1,1 +1,23 @@
 *{box-sizing:border-box}body{margin:0;background:#f5f7fb;color:#152238;font:16px system-ui,-apple-system,sans-serif;line-height:1.55}header{display:flex;align-items:center;justify-content:space-between;padding:calc(16px + env(safe-area-inset-top)) 20px 12px;background:#f5f7fb;position:sticky;top:0;z-index:1}header small{font-weight:800;letter-spacing:.13em;color:#234bce}h1{font-size:24px;line-height:1.25;margin:3px 0}h2{font-size:21px;margin:0 0 8px}h3{font-size:17px;margin:0 0 8px}p{margin:8px 0;white-space:pre-wrap}main{max-width:760px;margin:auto;padding:10px 18px 100px}section{background:white;border:1px solid #e6eaf3;border-radius:18px;padding:20px;margin:12px 0;box-shadow:0 3px 12px #1a356008}button,input,select{font:inherit;border-radius:12px;border:1px solid #d5dceb;padding:12px;background:white;color:inherit;min-width:0}button{cursor:pointer;font-weight:650}button.primary{background:#234bce;border-color:#234bce;color:white}button:disabled{opacity:.5}button.choice{width:100%;text-align:left;margin:5px 0}button.selected{border-color:#234bce;background:#e9efff}input:not([type=checkbox]),section select{width:100%;margin:6px 0}.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.row>*{flex:1}label{display:block;font-size:14px;color:#53617a}.muted{color:#65738b;font-size:13px}.number{font-size:30px;font-weight:800;color:#234bce}.hero{background:#234bce;color:white;border:0}.hero .muted,.hero .number{color:white}.hero button{background:white;color:#234bce}.pill{display:inline-block;background:#e9efff;border-radius:20px;padding:4px 10px;color:#234bce;font-size:12px;font-weight:700}.good{color:#137b4b}.bad{color:#b43c36}nav{position:fixed;bottom:0;left:0;right:0;background:white;border-top:1px solid #e2e7f0;display:flex;justify-content:space-around;padding:8px 4px calc(8px + env(safe-area-inset-bottom));z-index:2}nav button{font-size:12px;background:none;border:none;padding:9px 5px;color:#68758a}nav button.active{color:#234bce;background:#e9efff}progress{width:100%;accent-color:#234bce;height:12px}article{border-top:1px solid #e6eaf3;padding:12px 0}#feedback{min-height:24px}pre{white-space:pre-wrap;overflow-wrap:anywhere}a{color:#234bce;overflow-wrap:anywhere}textarea{width:100%;font:inherit;border:1px solid #d5dceb;border-radius:12px;padding:12px}button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #9ab1ff}
+[hidden]{display:none!important}
+.wide{display:block;width:100%;margin:8px 0}
+.subtle{border:0;color:#65738b;background:transparent;font-size:14px}
+#lexCard{scroll-margin-top:112px}
+.lex-stage{margin-top:18px}
+.lex-top{justify-content:space-between;flex-wrap:nowrap;margin:8px 0}.lex-top>*{flex:initial}
+.lex-clock{font-size:23px;color:#234bce;font-variant-numeric:tabular-nums}
+.lex-dots{display:flex;flex-wrap:wrap;gap:5px;margin:12px 0}
+.lex-dot{min-width:31px;min-height:31px;padding:3px 7px;font-size:12px;border-radius:9px;background:#f5f7fb;color:#65738b}
+.lex-dot.current{border:2px solid #234bce;color:#234bce}
+.lex-dot.known{background:#e0f4e9;color:#137b4b}
+.lex-flash{display:flex;width:100%;min-height:215px;flex-direction:column;align-items:center;justify-content:center;gap:10px;margin:14px 0;padding:24px 14px;background:linear-gradient(145deg,#eef3ff,#fff);border:1px solid #d3dff8;border-radius:20px;text-align:center;overflow-wrap:anywhere}
+.lex-word{font-size:clamp(24px,6vw,34px);color:#18389f;line-height:1.2}
+.lex-gloss{font-size:18px;font-weight:650}.lex-example{font-size:14px;font-weight:400;color:#4d6079}
+.lex-prompt{display:flex;flex-direction:column;align-items:center;gap:8px;padding:28px 12px;margin:16px 0;background:#eef3ff;border-radius:18px;text-align:center;overflow-wrap:anywhere}
+.lex-prompt strong{font-size:23px;line-height:1.35;color:#18389f}
+.lex-choice{display:flex;align-items:center;gap:12px;overflow-wrap:anywhere}
+.lex-choice-num{display:inline-flex;align-items:center;justify-content:center;min-width:29px;height:29px;background:#f0f3f9;border-radius:9px;color:#234bce}
+.lex-choice.selected .lex-choice-num{background:#234bce;color:#fff}
+.lex-result{display:flex;flex-direction:column;align-items:center;text-align:center;padding:26px 10px;background:#eff4ff;border-radius:18px;margin-bottom:20px}
+.lex-score{font-size:44px;line-height:1.2;font-weight:800;color:#234bce;font-variant-numeric:tabular-nums}
+@media(prefers-reduced-motion:no-preference){.lex-flash,.lex-prompt{animation:lex-in .18s ease-out}@keyframes lex-in{from{opacity:.6;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}}

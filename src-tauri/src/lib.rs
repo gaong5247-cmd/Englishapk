@@ -193,6 +193,6 @@ pub fn run(){
       lexicon::init(&c).map_err(std::io::Error::other)?;
       app.manage(lexicon::Download::default());
       app.manage(Db(Mutex::new(c)));Ok(())
-    }).invoke_handler(tauri::generate_handler![stats,lookup,next_word,grade_word,import_batch,save_mistake,mistakes,resolve_mistake,save_exam,exam_history,ai_questions,chatgpt::chatgpt_status,chatgpt::chatgpt_network_check,chatgpt::chatgpt_sign_in,chatgpt::chatgpt_select,chatgpt::chatgpt_sign_out,chatgpt::chatgpt_usage,chatgpt::chatgpt_models,lexicon::vocab_stats,lexicon::vocab_next,lexicon::vocab_answer,lexicon::vocab_lookup,lexicon::vocab_definitions,lexicon::vocab_install,lexicon::vocab_download_status])
+    }).invoke_handler(tauri::generate_handler![stats,lookup,next_word,grade_word,import_batch,save_mistake,mistakes,resolve_mistake,save_exam,exam_history,ai_questions,chatgpt::chatgpt_status,chatgpt::chatgpt_network_check,chatgpt::chatgpt_sign_in,chatgpt::chatgpt_select,chatgpt::chatgpt_sign_out,chatgpt::chatgpt_usage,chatgpt::chatgpt_models,lexicon::vocab_stats,lexicon::vocab_batch,lexicon::vocab_next,lexicon::vocab_answer,lexicon::vocab_lookup,lexicon::vocab_definitions,lexicon::vocab_install,lexicon::vocab_download_status])
       .run(tauri::generate_context!()).expect("EnglishAPK failed");
 }
