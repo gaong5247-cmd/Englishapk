@@ -43,6 +43,7 @@ async function lexNext(){
  lexCurrent=card;$('#feedback').textContent='';
  if(!card){$('#lexCard').innerHTML='<p>현재 풀 수 있는 항목이 없습니다. 다른 학년을 학습하거나 예약 복습 시간이 지나면 다시 시도하세요.</p>';return}
  const spelling=card.mode==='spelling',scope=lexScope;
+ function test(){
  $('#lexCard').innerHTML='<article><p class="muted">'+h(card.pos)+' · '+(card.locale==='ko'?'한국어 뜻':'영어 뜻')+' · 숙달 '+card.streak+'/4</p><h3>'+h(spelling?card.gloss:card.word)+'</h3>'+(spelling?'<input id="lexAnswer" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="영어 철자 입력"><button id="lexSubmit" class="primary">채점</button>':mixed(card.options).map((o,i)=>'<button class="choice lex-option" data-index="'+i+'">'+h(o)+'</button>').join(''))+'</article>';
  let busy=false;
  const submit=async answer=>{
@@ -59,6 +60,12 @@ async function lexNext(){
  };
  if(spelling){bind('lexSubmit',()=>submit($('#lexAnswer').value));$('#lexAnswer').onkeydown=e=>{if(e.key==='Enter')$('#lexSubmit').click()};$('#lexAnswer').focus()}
  else $('#lexCard').querySelectorAll('.lex-option').forEach(b=>b.onclick=()=>submit(b.textContent))
+ }
+ if(card.streak===0){
+  $('#lexCard').innerHTML='<article><p class="muted">먼저 익히기 · '+h(card.pos)+'</p><h2>'+h(card.word)+'</h2><p>'+h(card.gloss)+'</p><p class="muted">'+h(card.example)+'</p><button id="lexRecall" class="primary">뜻과 철자를 익혔어요 · 시험 시작</button></article>';
+  bind('lexRecall',test);
+ }else test();
+
 }
 async function lexLookup(append){
  const rows=await invoke('vocab_lookup',{query:lexQuery,offset:lexOffset});

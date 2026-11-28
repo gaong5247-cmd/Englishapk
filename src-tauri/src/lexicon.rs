@@ -67,7 +67,7 @@ pub(crate) fn vocab_stats(app:tauri::AppHandle,db:State<'_,Db>)->Result<Value>{
     Ok(json!({"grades":rows,"unlocked":gate(&c)?,"installed":installed,"words":words,"learnable":learnable,"remaining":remaining,"mastered":mastered,"senses":senses,"tag":pack()?.tag}))
 }
 #[derive(Serialize)]
-struct Card {word:String,pos:String,gloss:String,locale:String,example:String,streak:i64,mode:String,options:Vec<String>}
+pub(crate) struct Card {word:String,pos:String,gloss:String,locale:String,example:String,streak:i64,mode:String,options:Vec<String>}
 type Raw=(String,String,String,String,String,i64);
 fn raw(r:&rusqlite::Row<'_>)->rusqlite::Result<Raw>{Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))}
 fn table(scope:i64)->Result<&'static str>{match scope{1=>Ok("school_words"),2=>Ok("lex.entries"),_=>Err("Invalid vocabulary scope".into())}}

@@ -32,7 +32,8 @@ def curriculum(path):
     groups = []
     doc = fitz.open(path)
     # Printed pages 5–34 (PDF indices 6–35). Three columns have fixed origins.
-    for page in doc[6:36]:
+    for page_index in range(6,36):
+        page=doc[page_index]
         w,h = page.rect.width,page.rect.height
         for left,right in [(0.135,0.389),(0.389,0.635),(0.635,0.94)]:
             clip=fitz.Rect(w*left,h*.095,w*right,h*.919)
