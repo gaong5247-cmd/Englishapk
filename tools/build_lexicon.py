@@ -26,7 +26,7 @@ def fetch(url, path):
     tmp.replace(path)
 
 def clean(s):
-    return unicodedata.normalize("NFKC", s).replace("’", "'").replace("‐", "-").replace("‑", "-").strip()
+    return unicodedata.normalize("NFKC", s).replace("’", "'").replace("‐", "-").replace("‑", "-").replace("\u00ad", "-").strip()
 
 def curriculum(path):
     groups = []
@@ -44,7 +44,7 @@ def curriculum(path):
                     if text: rows.append((line["bbox"][1],text))
             pending=""
             for _,line in sorted(rows):
-                if re.fullmatch(r"[A-Z]",line) or not re.search(r"[A-Za-z]",line):
+                if re.fullmatch(r"[A-Za-z]",line) or not re.search(r"[A-Za-z]",line):
                     continue
                 # Parenthetical derivatives or slash variants may wrap on next line.
                 if line.startswith(("(","/")) or pending.count("(")>pending.count(")") or pending.endswith(("/",",")):
@@ -53,6 +53,7 @@ def curriculum(path):
                 if pending: groups.append(pending)
                 pending=line
             if pending: groups.append(pending)
+    # Unmarked standalone letters are section-heading glyphs, not vocabulary.
     result=[]
     pattern=r"([A-Za-z][A-Za-z' -]*?)(\*{0,2})"
     for raw in groups:
