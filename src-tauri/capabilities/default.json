@@ -1,0 +1,10 @@
+{
+  "identifier": "default",
+  "description": "Local study interface",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:default"
+  ]
+}
