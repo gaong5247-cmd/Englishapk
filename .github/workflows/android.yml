@@ -3,6 +3,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      rebuild_dictionary:
+        description: Generate a new complete dictionary snapshot instead of reusing the verified release
+        type: boolean
+        default: false
 permissions:
   contents: write
 concurrency:
@@ -12,23 +17,11 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 180
+    env:
+      VERIFIED_DICT_TAG: dict-720a2c8f3347-46119542057
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Build complete dictionary from official curriculum and Wiktionary
-        run: |
-          python -m pip install pymupdf==1.26.4 wordfreq==3.1.1
-          echo "DICT_TAG=dict-${GITHUB_SHA:0:12}-${GITHUB_RUN_ID}" >> "$GITHUB_ENV"
-          python tools/build_lexicon.py --tag "dict-${GITHUB_SHA:0:12}-${GITHUB_RUN_ID}"
-      - name: Publish verified dictionary pack
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release view "$DICT_TAG" || gh release create "$DICT_TAG" --target "$GITHUB_SHA" --title "EnglishAPK dictionary $DICT_TAG" --notes-file docs/DICTIONARY.md
-          gh release upload "$DICT_TAG" lex-dist/manifest.json lex-dist/NOTICE.json lex-dist/dictionary-*.gz --clobber
-          rm -rf lex-dist .lex-cache
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -37,14 +30,62 @@ jobs:
           distribution: temurin
           java-version: '17'
       - name: Android SDK and NDK
+        shell: bash
         run: |
-          (set +o pipefail; yes | sdkmanager --licenses)
-          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
-          echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          mkdir -p "$SDK"
+          SDKMANAGER="$(command -v sdkmanager || true)"
+          if [[ -z "$SDKMANAGER" ]]; then
+            SDKMANAGER="$(find -L "$SDK/cmdline-tools" -path '*/bin/sdkmanager' -type f 2>/dev/null | sort -V | tail -n1 || true)"
+          fi
+          if [[ -z "$SDKMANAGER" || ! -x "$SDKMANAGER" ]]; then
+            curl --fail --location --retry 3 https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o "$RUNNER_TEMP/android-tools.zip"
+            mkdir -p "$SDK/cmdline-tools"
+            unzip -q "$RUNNER_TEMP/android-tools.zip" -d "$RUNNER_TEMP/android-tools"
+            mv "$RUNNER_TEMP/android-tools/cmdline-tools" "$SDK/cmdline-tools/ci"
+            SDKMANAGER="$SDK/cmdline-tools/ci/bin/sdkmanager"
+          fi
+          echo "SDK manager: $SDKMANAGER"
+          "$SDKMANAGER" --sdk_root="$SDK" --version
+          (set +o pipefail; yes | "$SDKMANAGER" --sdk_root="$SDK" --licenses)
+          "$SDKMANAGER" --sdk_root="$SDK" "platform-tools" "platforms;android-35" "platforms;android-36" "build-tools;35.0.0" "build-tools;36.0.0" "ndk;27.2.12479018"
+          test -d "$SDK/ndk/27.2.12479018"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$SDK/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$SDK/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+          echo "$SDK/platform-tools" >> "$GITHUB_PATH"
           rustup update stable
           rustup default stable
           rustup target add aarch64-linux-android
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install dictionary tooling
+        run: python -m pip install pymupdf==1.26.4 wordfreq==3.1.1
+      - name: Restore verified dictionary and school cards
+        if: ${{ !inputs.rebuild_dictionary }}
+        run: |
+          echo "DICT_TAG=$VERIFIED_DICT_TAG" >> "$GITHUB_ENV"
+          mkdir -p lex-dist
+          gh release download "$VERIFIED_DICT_TAG" --pattern manifest.json --pattern 'dictionary-*.gz' --dir lex-dist
+          python tools/restore_school.py --tag "$VERIFIED_DICT_TAG"
+          rm -rf lex-dist
+      - name: Build new complete dictionary
+        if: ${{ inputs.rebuild_dictionary }}
+        run: |
+          echo "DICT_TAG=dict-${GITHUB_SHA:0:12}-${GITHUB_RUN_ID}" >> "$GITHUB_ENV"
+          python tools/build_lexicon.py --tag "dict-${GITHUB_SHA:0:12}-${GITHUB_RUN_ID}"
+      - name: Publish new verified dictionary pack
+        if: ${{ inputs.rebuild_dictionary }}
+        run: |
+          gh release view "$DICT_TAG" || gh release create "$DICT_TAG" --target "$GITHUB_SHA" --title "EnglishAPK dictionary $DICT_TAG" --notes-file docs/DICTIONARY.md
+          gh release upload "$DICT_TAG" lex-dist/manifest.json lex-dist/NOTICE.json lex-dist/dictionary-*.gz --clobber
+          rm -rf lex-dist .lex-cache
+      - name: Publish verified school bundle
+        run: gh release upload "$DICT_TAG" src-tauri/data/school.json --clobber
       - name: Install dependencies and check frontend
         run: |
           npm install
@@ -52,14 +93,25 @@ jobs:
           npm run tauri -- icon assets/icon.svg
       - name: Generate Android project
         run: npm run tauri -- android init --ci
+      - name: Verify Android network permission
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          p=Path("src-tauri/gen/android/app/src/main/AndroidManifest.xml")
+          s=p.read_text()
+          if "android.permission.INTERNET" not in s:
+              import re
+              s,n=re.subn(r"(<manifest\b[^>]*>)",r'\1\n    <uses-permission android:name="android.permission.INTERNET" />',s,count=1,flags=re.S)
+              if n!=1: raise RuntimeError("No manifest element")
+              p.write_text(s)
+          PY
       - name: Build APK
         run: npm run tauri -- android build --debug --apk --target aarch64
       - name: Publish APK with matching dictionary
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          find src-tauri/gen/android/app/build/outputs/apk -name '*.apk' -print
-          find src-tauri/gen/android/app/build/outputs/apk -name '*.apk' -exec gh release upload "$DICT_TAG" {} --clobber \;
+          mapfile -t apks < <(find src-tauri/gen/android/app/build/outputs/apk -name '*.apk' -type f)
+          test "${#apks[@]}" -gt 0
+          gh release upload "$DICT_TAG" "${apks[@]}" --clobber
       - uses: actions/upload-artifact@v4
         with:
           name: EnglishAPK-android-arm64-debug
